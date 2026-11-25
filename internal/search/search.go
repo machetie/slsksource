@@ -128,7 +128,9 @@ func (s *Searcher) run(q string, fl *flight) {
 		wait = 6 * time.Second
 	}
 	if quiet <= 0 {
-		quiet = 2500 * time.Millisecond
+		// The first answer to a search often arrives 2 to 3 s in, later through a proxy: a
+		// shorter quiet period ends the search before anyone has answered.
+		quiet = 5 * time.Second
 	}
 	d, ok := s.Daemon()
 	if !ok {
