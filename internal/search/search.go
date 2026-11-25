@@ -6,6 +6,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -35,9 +36,49 @@ type Searcher struct {
 	Fresh time.Duration
 	Now   func() time.Time
 
+	// Budget is how many Soulseek searches may start within Window (0: 10 in
+	// 5 minutes). The Soulseek server stops answering an account that searches
+	// too often, for a long while and without saying so.
+	Budget int
+	Window time.Duration
+
 	mu      sync.Mutex
 	answers map[string]answer
 	flights map[string]*flight
+	started []time.Time
+}
+
+// ErrTooManySearches is returned instead of an empty answer when the search
+// budget is spent: an empty answer would be remembered as "nobody has it".
+var ErrTooManySearches = errors.New("too many Soulseek searches in a short while; try again in a few minutes")
+
+// take reserves up to want searches from the budget and reports how many it got.
+func (s *Searcher) take(want int) int {
+	budget, window := s.Budget, s.Window
+	if budget <= 0 {
+		budget = 10
+	}
+	if window <= 0 {
+		window = 5 * time.Minute
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.started[:0]
+	for _, t := range s.started {
+		if now.Sub(t) < window {
+			kept = append(kept, t)
+		}
+	}
+	s.started = kept
+	got := min(want, budget-len(s.started))
+	if got < 0 {
+		got = 0
+	}
+	for i := 0; i < got; i++ {
+		s.started = append(s.started, now)
+	}
+	return got
 }
 
 type answer struct {
@@ -170,6 +211,14 @@ func (s *Searcher) run(q string, fl *flight) {
 	// The query as asked and a wider one run side by side: Soulseek matches every word against
 	// a file's path, so "artist title remix" misses the folder that is just "artist - title".
 	queries := Variants(q)
+	// The search as asked comes first; the wider one runs only if the budget has room for both.
+	if got := s.take(len(queries)); got == 0 {
+		log.Printf("slsksource: search %q: not sent, the search budget is spent", q)
+		s.finish(q, fl, nil, ErrTooManySearches)
+		return
+	} else if got < len(queries) {
+		queries = queries[:got]
+	}
 	results := make([][]slskd.Response, len(queries))
 	errs := make([]error, len(queries))
 	var wg sync.WaitGroup
@@ -221,7 +270,10 @@ func (s *Searcher) run(q string, fl *flight) {
 		}
 	}
 	keep := limit * 2 / 3
-	if len(rest) == 0 || len(first) < keep {
+	if len(rest) == 0 {
+		keep = limit
+	}
+	if len(first) < keep {
 		keep = len(first)
 	}
 	releases := append([]library.Release{}, first[:min(keep, len(first))]...)

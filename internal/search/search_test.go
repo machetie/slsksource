@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -134,4 +136,43 @@ func TestAWiderSearchRunsBesideTheOneAsked(t *testing.T) {
 	if took := time.Since(started); took > 110*time.Millisecond {
 		t.Errorf("side by side, not one after the other: %s", took)
 	}
+}
+
+func TestTheSearchBudgetIsNotOverspentAndAnAnswerIsNeverLongerThanTheLimit(t *testing.T) {
+	d := &manyDaemon{}
+	s := &Searcher{
+		Daemon:     func() (Daemon, bool) { return d, true },
+		Store:      library.NewStore(filepath.Join(t.TempDir(), "r.json")),
+		MaxResults: func() int { return 30 },
+		Budget:     3,
+	}
+	r, err := s.Releases(context.Background(), "one album", "playback")
+	if err != nil || len(r) != 30 {
+		t.Fatalf("an answer is cut to the limit: %d releases, %v", len(r), err)
+	}
+	// "two album remix" wants two searches (as asked and wider): 1 + 2 = the budget of 3.
+	if _, err := s.Releases(context.Background(), "two album remix", "playback"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Releases(context.Background(), "three album", "playback"); !errors.Is(err, ErrTooManySearches) {
+		t.Fatalf("the fourth search is refused, not answered with nothing: %v", err)
+	}
+	if d.calls.Load() != 3 {
+		t.Errorf("three searches reached Soulseek, got %d", d.calls.Load())
+	}
+	// What was answered before is still served from memory.
+	if r, err := s.Releases(context.Background(), "one album", "playback"); err != nil || len(r) != 30 {
+		t.Errorf("a remembered answer needs no budget: %d %v", len(r), err)
+	}
+}
+
+type manyDaemon struct{ calls atomic.Int32 }
+
+func (m *manyDaemon) Search(ctx context.Context, text string, quiet time.Duration, limit int) ([]slskd.Response, error) {
+	m.calls.Add(1)
+	var out []slskd.Response
+	for i := 0; i < 80; i++ {
+		out = append(out, slskd.Response{Username: fmt.Sprintf("u%d", i), HasFreeUploadSlot: true, Files: []slskd.File{{Filename: fmt.Sprintf(`Music\Artist\Album %d\01 Song.flac`, i), Size: 1000}}})
+	}
+	return out, nil
 }
