@@ -123,7 +123,9 @@ func (s *Searcher) run(q string, fl *flight) {
 	defer close(fl.done)
 	wait, quiet := s.Wait, s.Quiet
 	if wait <= 0 {
-		wait = 8 * time.Second
+		// Ether gives the route 10 s; a search still running by then is stopped and
+		// answered with what it has, which takes about another second.
+		wait = 6 * time.Second
 	}
 	if quiet <= 0 {
 		quiet = 2500 * time.Millisecond

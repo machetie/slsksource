@@ -125,21 +125,33 @@ func (s *Server) Complete(f library.File) (string, bool) {
 }
 
 // partial is the file slskd is writing: <incomplete>/<user>/<remote folders>/.
+// slskd leaves out some leading remote folders (a share's "@@..." root), so the
+// remote folders are tried from each starting point.
 func (s *Server) partial(user string, f library.File) (string, bool) {
 	parts := remoteParts(f.Remote)
 	if len(parts) < 2 {
 		return "", false
 	}
-	dir, ok := findDir(s.IncompleteDir(), user)
+	userDir, ok := findDir(s.IncompleteDir(), user)
 	if !ok {
 		return "", false
 	}
-	for _, seg := range parts[:len(parts)-1] {
-		if dir, ok = findDir(dir, seg); !ok {
-			return "", false
+	dirs, name := parts[:len(parts)-1], parts[len(parts)-1]
+	for skip := 0; skip <= len(dirs); skip++ {
+		dir, ok := userDir, true
+		for _, seg := range dirs[skip:] {
+			if dir, ok = findDir(dir, seg); !ok {
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		if p, found := findIn(dir, name); found {
+			return p, true
 		}
 	}
-	return findIn(dir, parts[len(parts)-1])
+	return "", false
 }
 
 // Start makes sure the file is downloaded or being downloaded. It returns

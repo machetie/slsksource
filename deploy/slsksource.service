@@ -6,7 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=slsksource
-Group=slskd
+Group=slsksource
+SupplementaryGroups=slskd
 EnvironmentFile=/etc/slsksource/slsksource.env
 ExecStart=/usr/local/bin/slsksource
 Restart=on-failure

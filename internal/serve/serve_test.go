@@ -51,7 +51,8 @@ func setup(t *testing.T) (*Server, *fakeDaemon, string, string) {
 }
 
 // The remote name has characters slskd replaces on disk.
-var track = library.File{Path: `03 Bitch ("Rough Mix").flac`, Remote: `music\Metallica\03 Bitch ("Rough Mix").flac`, Size: 300_000}
+// slskd also leaves the share's "@@..." root out of the incomplete path.
+var track = library.File{Path: `03 Bitch ("Rough Mix").flac`, Remote: `@@abcde\music\Metallica\03 Bitch ("Rough Mix").flac`, Size: 300_000}
 
 func content() []byte {
 	b := make([]byte, track.Size)

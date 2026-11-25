@@ -118,13 +118,13 @@ func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, r
 	for {
 		select {
 		case <-ctx.Done():
-			return c.responses(id)
+			return c.stopAndCollect(id)
 		case <-tick.C:
 		}
 		var st searchState
 		if err := c.do(ctx, http.MethodGet, "/searches/"+id, nil, &st); err != nil {
 			if ctx.Err() != nil {
-				return c.responses(id)
+				return c.stopAndCollect(id)
 			}
 			return nil, err
 		}
@@ -132,6 +132,25 @@ func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, r
 			return c.responses(id)
 		}
 	}
+}
+
+// stopAndCollect ends a search that is still running and returns what it
+// found: slskd hands out a search's responses only once the search is over.
+func (c *Client) stopAndCollect(id string) ([]Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	_ = c.do(ctx, http.MethodPut, "/searches/"+id, nil, nil)
+	for i := 0; i < 10; i++ {
+		var st searchState
+		if err := c.do(ctx, http.MethodGet, "/searches/"+id, nil, &st); err != nil {
+			break
+		}
+		if st.IsComplete || strings.Contains(st.State, "Completed") {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return c.responses(id)
 }
 
 func (c *Client) responses(id string) ([]Response, error) {
