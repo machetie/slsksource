@@ -84,6 +84,33 @@ func Normalize(q string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// Words that say which edition a release is, not what it is called.
+var editionWords = map[string]bool{
+	"remix": true, "remixes": true, "remixed": true, "remaster": true, "remastered": true, "deluxe": true,
+	"edition": true, "version": true, "expanded": true, "anniversary": true, "bonus": true, "single": true,
+	"ep": true, "explicit": true, "clean": true, "reissue": true, "special": true, "super": true,
+}
+
+// Variants is the searches to run for a normalized query: the query itself,
+// then a wider one without repeated words and edition words, when that
+// leaves at least two words and differs.
+func Variants(q string) []string {
+	out := []string{q}
+	seen := map[string]bool{}
+	var kept []string
+	for _, w := range strings.Fields(q) {
+		if seen[w] || editionWords[w] {
+			continue
+		}
+		seen[w] = true
+		kept = append(kept, w)
+	}
+	if wide := strings.Join(kept, " "); len(kept) >= 2 && wide != q {
+		out = append(out, wide)
+	}
+	return out
+}
+
 // Releases answers one search.
 func (s *Searcher) Releases(ctx context.Context, query, purpose string) ([]library.Release, error) {
 	q := Normalize(query)
@@ -140,18 +167,69 @@ func (s *Searcher) run(q string, fl *flight) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	started := time.Now()
-	responses, err := d.Search(ctx, q, quiet, 100)
-	if err != nil {
-		s.finish(q, fl, nil, err)
+	// The query as asked and a wider one run side by side: Soulseek matches every word against
+	// a file's path, so "artist title remix" misses the folder that is just "artist - title".
+	queries := Variants(q)
+	results := make([][]slskd.Response, len(queries))
+	errs := make([]error, len(queries))
+	var wg sync.WaitGroup
+	for i, text := range queries {
+		wg.Add(1)
+		go func(i int, text string) {
+			defer wg.Done()
+			results[i], errs[i] = d.Search(ctx, text, quiet, 100)
+		}(i, text)
+	}
+	wg.Wait()
+	if errs[0] != nil {
+		s.finish(q, fl, nil, errs[0])
 		return
+	}
+	var responses []slskd.Response
+	for i := range queries {
+		if errs[i] == nil {
+			responses = append(responses, results[i]...)
+		}
 	}
 	limit := 30
 	if s.MaxResults != nil && s.MaxResults() > 0 {
 		limit = s.MaxResults()
 	}
-	releases := library.Group(responses, s.LosslessOnly != nil && s.LosslessOnly(), limit, s.now())
+	losslessOnly := s.LosslessOnly != nil && s.LosslessOnly()
+	// Folders that answered the query as asked come first and take two thirds of the answer;
+	// the wider search fills the rest, so it adds to the exact matches and never crowds them out.
+	all := library.Group(responses, losslessOnly, 0, s.now())
+	exact := map[string]bool{}
+	for _, r := range library.Group(results[0], losslessOnly, 0, s.now()) {
+		exact[r.ID] = true
+	}
+	var first, rest []library.Release
+	for _, r := range all {
+		if exact[r.ID] {
+			first = append(first, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	keep := limit * 2 / 3
+	if len(rest) == 0 || len(first) < keep {
+		keep = len(first)
+	}
+	releases := append([]library.Release{}, first[:min(keep, len(first))]...)
+	for _, r := range rest {
+		if len(releases) >= limit {
+			break
+		}
+		releases = append(releases, r)
+	}
+	for _, r := range first[min(keep, len(first)):] {
+		if len(releases) >= limit {
+			break
+		}
+		releases = append(releases, r)
+	}
 	s.Store.Add(releases, s.now())
-	log.Printf("slsksource: search %q: %d users, %d releases in %s", q, len(responses), len(releases), time.Since(started).Round(100*time.Millisecond))
+	log.Printf("slsksource: search %q (%d searches side by side): %d answers, %d releases in %s", q, len(queries), len(responses), len(releases), time.Since(started).Round(100*time.Millisecond))
 	s.finish(q, fl, releases, nil)
 }
 

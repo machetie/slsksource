@@ -41,6 +41,15 @@ type Release struct {
 	score float64
 }
 
+func (r *Release) has(remote string) bool {
+	for _, f := range r.Files {
+		if f.Remote == remote {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	audioExt = map[string]bool{".flac": true, ".mp3": true, ".m4a": true, ".ogg": true, ".opus": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true}
 	lossless = map[string]bool{".flac": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true}
@@ -91,6 +100,9 @@ func Group(responses []slskd.Response, losslessOnly bool, limit int, now time.Ti
 				rls.score -= float64(r.QueueLength) * 0.5
 				byKey[k] = rls
 				order = append(order, k)
+			}
+			if rls.has(f.Filename) {
+				continue // the same file answered two searches
 			}
 			rls.Files = append(rls.Files, File{Path: rel, Remote: f.Filename, Size: f.Size})
 			rls.Size += f.Size

@@ -101,3 +101,37 @@ func TestACallerThatGivesUpDoesNotWasteTheSearch(t *testing.T) {
 		t.Errorf("still one search, got %d", d.calls.Load())
 	}
 }
+
+func TestAWiderSearchRunsBesideTheOneAsked(t *testing.T) {
+	cases := map[string][]string{
+		"enhypen i want you enhypen remix":         {"enhypen i want you enhypen remix", "enhypen i want you"},
+		"metallica load remastered deluxe box set": {"metallica load remastered deluxe box set", "metallica load box set"},
+		"daft punk discovery":                      {"daft punk discovery"},
+		"remix":                                    {"remix"},
+	}
+	for q, want := range cases {
+		got := Variants(q)
+		if len(got) != len(want) {
+			t.Errorf("%q: %v", q, got)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%q: %v", q, got)
+			}
+		}
+	}
+	d := &fakeDaemon{delay: 60 * time.Millisecond}
+	s := newSearcher(t, d)
+	started := time.Now()
+	r, err := s.Releases(context.Background(), "ENHYPEN - I Want You (ENHYPEN Remix)", "playback")
+	if err != nil || len(r) != 1 || len(r[0].Files) != 1 {
+		t.Fatalf("both searches answer with the same folder, kept once: %+v %v", r, err)
+	}
+	if d.calls.Load() != 2 {
+		t.Errorf("two searches, got %d", d.calls.Load())
+	}
+	if took := time.Since(started); took > 110*time.Millisecond {
+		t.Errorf("side by side, not one after the other: %s", took)
+	}
+}
