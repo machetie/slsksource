@@ -3,6 +3,7 @@ package serve
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,14 +22,29 @@ type fakeDaemon struct {
 	downloads int
 	state     string
 	onStart   func()
+	// refuse lists users slskd cannot reach; asked records who was asked.
+	refuse map[string]bool
+	silent map[string]bool
+	asked  []string
+	onUser func(user string)
 }
 
 func (f *fakeDaemon) Download(ctx context.Context, user, filename string, size int64) error {
 	f.mu.Lock()
 	f.downloads++
-	cb := f.onStart
+	f.asked = append(f.asked, user)
+	cb, perUser := f.onStart, f.onUser
+	refused, silent := f.refuse[user], f.silent[user]
 	f.mu.Unlock()
-	if cb != nil {
+	if refused {
+		return errors.New("slskd answered 500: failed to connect to user")
+	}
+	if silent {
+		return nil // accepted, then nothing ever arrives
+	}
+	if perUser != nil {
+		go perUser(user)
+	} else if cb != nil {
 		go cb()
 	}
 	return nil
@@ -156,5 +172,47 @@ func TestRangesOutsideTheFileAreRefused(t *testing.T) {
 	resp, _ := get(t, s, "bytes=999999999-")
 	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		t.Fatalf("status %d", resp.StatusCode)
+	}
+}
+
+func TestAnotherUsersCopyIsUsedWhenTheFirstCannotBeReachedOrNeverStarts(t *testing.T) {
+	all := content()
+	run := func(mode string) (*fakeDaemon, *http.Response, []byte, time.Duration) {
+		s, d, down, inc := setup(t)
+		s.FirstByte = 150 * time.Millisecond
+		second := library.File{Path: track.Path, Remote: `share\Metallica - Load\03 Bitch ("Rough Mix").flac`, Size: track.Size}
+		s.Alternates = func(user string, f library.File) []Source {
+			return []Source{{User: "second", File: second}}
+		}
+		if mode == "refused" {
+			d.refuse = map[string]bool{"peer": true}
+		} else {
+			d.silent = map[string]bool{"peer": true}
+		}
+		d.onUser = func(user string) {
+			dir := filepath.Join(inc, "second", "share", "Metallica - Load")
+			_ = os.MkdirAll(dir, 0o755)
+			p := filepath.Join(dir, `03 Bitch (_Rough Mix_).flac`)
+			_ = os.WriteFile(p, all, 0o644)
+			time.Sleep(30 * time.Millisecond)
+			final := filepath.Join(down, "Metallica - Load")
+			_ = os.MkdirAll(final, 0o755)
+			_ = os.Rename(p, filepath.Join(final, `03 Bitch (_Rough Mix_).flac`))
+		}
+		started := time.Now()
+		resp, body := get(t, s, "")
+		return d, resp, body, time.Since(started)
+	}
+	for _, mode := range []string{"refused", "silent"} {
+		d, resp, body, took := run(mode)
+		if resp.StatusCode != http.StatusOK || !bytes.Equal(body, all) {
+			t.Fatalf("%s: status %d, %d of %d bytes", mode, resp.StatusCode, len(body), len(all))
+		}
+		if len(d.asked) != 2 || d.asked[0] != "peer" || d.asked[1] != "second" {
+			t.Errorf("%s: the first user, then the second: %v", mode, d.asked)
+		}
+		if took > 2*time.Second {
+			t.Errorf("%s: the switch must come well inside Ether's 30 s: %s", mode, took)
+		}
 	}
 }

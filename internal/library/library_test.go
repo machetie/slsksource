@@ -72,3 +72,19 @@ func TestStoreRemembersAcrossRestartsAndForgetsOldReleases(t *testing.T) {
 		t.Errorf("a restart keeps releases: %+v %t", r, ok)
 	}
 }
+
+func TestCopiesAreTheSameFileFromOtherUsers(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := NewStore("")
+	f := File{Path: "Disc 6/03 Bitch (Rough Mix).flac", Remote: `m\Load\Disc 6\03 Bitch (Rough Mix).flac`, Size: 44_000_000}
+	s.Add([]Release{
+		{ID: "a", User: "first", At: now, Files: []File{f}},
+		{ID: "b", User: "same", At: now, Files: []File{{Path: `03 Bitch (_Rough Mix_).flac`, Remote: `x\03 Bitch (_Rough Mix_).flac`, Size: 44_000_000}}},
+		{ID: "c", User: "othersize", At: now, Files: []File{{Path: "03 Bitch (Rough Mix).flac", Remote: `y\03 Bitch (Rough Mix).flac`, Size: 77_000_000}}},
+		{ID: "d", User: "othersong", At: now, Files: []File{{Path: "04 Other.flac", Remote: `z\04 Other.flac`, Size: 44_000_000}}},
+	}, now)
+	got := s.Copies("first", f, 3)
+	if len(got) != 1 || got[0].User != "same" {
+		t.Fatalf("only the same name and size from another user: %+v", got)
+	}
+}

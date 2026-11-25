@@ -39,8 +39,36 @@ type Server struct {
 	// Poll is how often it looks for them.
 	Poll time.Duration
 
-	mu      sync.Mutex
-	started map[string]time.Time // user + "\x00" + remote -> when we asked slskd for it
+	// Alternates lists other users' copies of the same file (same name, same
+	// size), tried in turn when a download cannot start, never begins or dies.
+	Alternates func(user string, f library.File) []Source
+	// FirstByte is how long one source may take to deliver its first byte
+	// before the next is tried. Ether gives an open 30 s in all.
+	FirstByte time.Duration
+
+	mu    sync.Mutex
+	plays map[string]*play // the file as first asked for -> where it is coming from
+}
+
+// Source is one user's copy of a file.
+type Source struct {
+	User string
+	File library.File
+}
+
+// play is the download behind one requested file: the sources that can supply
+// it and the one in use.
+type play struct {
+	sources []Source
+	idx     int
+	started time.Time // when slskd was asked for sources[idx]; zero: not asked
+}
+
+func (s *Server) firstByte() time.Duration {
+	if s.FirstByte > 0 {
+		return s.FirstByte
+	}
+	return 9 * time.Second
 }
 
 func (s *Server) stall() time.Duration {
@@ -154,38 +182,95 @@ func (s *Server) partial(user string, f library.File) (string, bool) {
 	return "", false
 }
 
-// Start makes sure the file is downloaded or being downloaded. It returns
-// at once; asking twice for the same file starts one download.
-func (s *Server) Start(ctx context.Context, user string, f library.File) error {
-	if _, ok := s.Complete(f); ok {
-		return nil
-	}
+// state is the play for a requested file, made on first use.
+func (s *Server) state(user string, f library.File) *play {
 	key := user + "\x00" + f.Remote
-	s.mu.Lock()
-	if s.started == nil {
-		s.started = map[string]time.Time{}
+	if s.plays == nil {
+		s.plays = map[string]*play{}
 	}
-	at, running := s.started[key]
-	if running && time.Since(at) < 10*time.Minute {
-		s.mu.Unlock()
-		return nil
+	p := s.plays[key]
+	if p == nil {
+		p = &play{sources: []Source{{User: user, File: f}}}
+		if s.Alternates != nil {
+			p.sources = append(p.sources, s.Alternates(user, f)...)
+		}
+		s.plays[key] = p
 	}
-	s.started[key] = time.Now()
-	s.mu.Unlock()
-	if err := s.Daemon().Download(ctx, user, f.Remote, f.Size); err != nil {
-		s.mu.Lock()
-		delete(s.started, key)
-		s.mu.Unlock()
-		return err
-	}
-	log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(f.Remote, "\\", "/")), user, f.Size)
-	return nil
+	return p
 }
 
-func (s *Server) forget(user string, f library.File) {
+// current is the source in use for a requested file.
+func (s *Server) current(user string, f library.File) Source {
 	s.mu.Lock()
-	delete(s.started, user+"\x00"+f.Remote)
+	defer s.mu.Unlock()
+	p := s.state(user, f)
+	return p.sources[p.idx]
+}
+
+// finished is any source's finished download of the file.
+func (s *Server) finished(user string, f library.File) (string, bool) {
+	s.mu.Lock()
+	sources := append([]Source{}, s.state(user, f).sources...)
 	s.mu.Unlock()
+	for _, src := range sources {
+		if p, ok := s.Complete(src.File); ok {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// Start makes sure the file is downloaded or being downloaded, from the user
+// asked for or, when slskd cannot reach that user, from the next one who has
+// the same file. It returns once a download is accepted; asking twice for the
+// same file starts one download.
+func (s *Server) Start(ctx context.Context, user string, f library.File) error {
+	if _, ok := s.finished(user, f); ok {
+		return nil
+	}
+	for {
+		s.mu.Lock()
+		p := s.state(user, f)
+		if !p.started.IsZero() && time.Since(p.started) < 10*time.Minute {
+			s.mu.Unlock()
+			return nil
+		}
+		src := p.sources[p.idx]
+		p.started = time.Now()
+		s.mu.Unlock()
+		err := s.Daemon().Download(ctx, src.User, src.File.Remote, src.File.Size)
+		if err == nil {
+			log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, src.File.Size)
+			return nil
+		}
+		if !s.next(user, f, src, "slskd could not start it: "+err.Error()) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
+
+// next gives up on from and moves the play to the following source. It
+// reports false when from was the last one; the play then starts over on a
+// later request.
+func (s *Server) next(user string, f library.File, from Source, why string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.state(user, f)
+	if p.sources[p.idx] != from {
+		return true // another reader already moved on
+	}
+	if p.idx+1 >= len(p.sources) {
+		log.Printf("slsksource: %s from %s: %s; no other user has this file", path.Base(f.Path), from.User, why)
+		p.idx, p.started = 0, time.Time{}
+		return false
+	}
+	p.idx++
+	p.started = time.Time{}
+	log.Printf("slsksource: %s from %s: %s; trying %s", path.Base(f.Path), from.User, why, p.sources[p.idx].User)
+	return true
 }
 
 var mimeByExt = map[string]string{
@@ -241,7 +326,7 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 	if m := mimeByExt[ext]; m != "" {
 		w.Header().Set("Content-Type", m)
 	}
-	if p, ok := s.Complete(f); ok {
+	if p, ok := s.finished(user, f); ok {
 		http.ServeFile(w, r, p)
 		return
 	}
@@ -290,10 +375,12 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 	}
 }
 
-// copyGrowing sends bytes start..end of the file to out, reading the finished
-// file when there is one and the arriving one otherwise, and waiting for bytes
-// that have not arrived. It fails when nothing new arrives for Stall, or slskd
-// says the transfer ended without success.
+// copyGrowing sends bytes start..end of the file to out, reading a finished
+// copy when there is one and the arriving one otherwise, and waiting for bytes
+// that have not arrived. A source that delivers nothing in FirstByte, or whose
+// transfer slskd ends without success, is dropped for the next user with the
+// same file (same size, so the bytes line up). It fails when no source is
+// left or nothing new arrives for Stall.
 func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, start, end int64, out func([]byte) error) error {
 	pos := start
 	buf := make([]byte, 128<<10)
@@ -303,9 +390,10 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p, complete := s.Complete(f)
+		src := s.current(user, f)
+		p, complete := s.finished(user, f)
 		if !complete {
-			p, _ = s.partial(user, f)
+			p, _ = s.partial(src.User, src.File)
 		}
 		n := 0
 		if p != "" {
@@ -330,20 +418,33 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			return io.ErrUnexpectedEOF
 		}
 		if time.Since(lastProgress) > s.stall() {
-			s.forget(user, f)
+			s.next(user, f, src, "stalled")
 			return fmt.Errorf("no new bytes for %s", s.stall())
 		}
-		// Now and then ask slskd whether the transfer died, so a refused or
-		// cancelled download fails here and not after the whole stall.
-		if time.Since(lastCheck) > 3*time.Second {
+		// Is this source any use? slskd may have ended the transfer, or the
+		// user may have us in a queue with nothing on disk yet.
+		why := ""
+		if time.Since(lastCheck) > 2*time.Second {
 			lastCheck = time.Now()
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			tr, ok, err := s.Daemon().Transfer(cctx, user, f.Remote)
+			tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote)
 			cancel()
 			if err == nil && ok && tr.Done() && !tr.Succeeded() {
-				s.forget(user, f)
-				return fmt.Errorf("slskd ended the transfer: %s", tr.State)
+				why = "slskd ended the transfer: " + tr.State
 			}
+		}
+		if why == "" && p == "" && time.Since(s.startedAt(user, f)) > s.firstByte() {
+			why = fmt.Sprintf("nothing arrived in %s", s.firstByte())
+		}
+		if why != "" {
+			if !s.next(user, f, src, why) {
+				return errors.New(why)
+			}
+			if err := s.Start(ctx, user, f); err != nil {
+				return err
+			}
+			lastProgress = time.Now()
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -352,4 +453,15 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		}
 	}
 	return nil
+}
+
+// startedAt is when slskd was asked for the source in use.
+func (s *Server) startedAt(user string, f library.File) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.state(user, f)
+	if p.started.IsZero() {
+		return time.Now()
+	}
+	return p.started
 }

@@ -245,3 +245,62 @@ func (s *Store) Len() int {
 	defer s.mu.Unlock()
 	return len(s.byID)
 }
+
+// Copy is one user's copy of a file.
+type Copy struct {
+	User string
+	File File
+}
+
+// Copies lists other users' copies of f among the remembered releases: the
+// same file name (letters and digits) and the same size, so the bytes are the
+// same file. At most limit, newest releases first.
+func (s *Store) Copies(user string, f File, limit int) []Copy {
+	want := squashName(f.Path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rels := make([]Release, 0, len(s.byID))
+	for _, r := range s.byID {
+		if r.User != user {
+			rels = append(rels, r)
+		}
+	}
+	sort.Slice(rels, func(i, j int) bool {
+		if !rels[i].At.Equal(rels[j].At) {
+			return rels[i].At.After(rels[j].At)
+		}
+		return rels[i].ID < rels[j].ID
+	})
+	var out []Copy
+	seen := map[string]bool{}
+	for _, r := range rels {
+		if seen[r.User] {
+			continue
+		}
+		for _, g := range r.Files {
+			if g.Size == f.Size && squashName(g.Path) == want {
+				out = append(out, Copy{User: r.User, File: g})
+				seen[r.User] = true
+				break
+			}
+		}
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func squashName(p string) string {
+	base := p
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		base = p[i+1:]
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(base) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 127 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}

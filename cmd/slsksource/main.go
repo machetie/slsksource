@@ -79,6 +79,13 @@ func main() {
 			}
 			return c
 		},
+		Alternates: func(user string, f library.File) []serve.Source {
+			var out []serve.Source
+			for _, c := range releases.Copies(user, f, 3) {
+				out = append(out, serve.Source{User: c.User, File: c.File})
+			}
+			return out
+		},
 		DownloadsDir:  func() string { s, _ := store.Get(); return s.DownloadsDir },
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
 	}
@@ -191,7 +198,7 @@ func main() {
 				// The download starts now, in its own time: Ether wants the URL
 				// within 3 s and reads the bytes as they arrive.
 				go func(f library.File) {
-					sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					sctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 					defer cancel()
 					if err := player.Start(sctx, r.User, f); err != nil {
 						log.Printf("slsksource: open %s: %v", req.StreamID, err)
