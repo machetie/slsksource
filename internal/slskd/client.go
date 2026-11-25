@@ -1,0 +1,192 @@
+// Package slskd is a small client for the slskd REST API (the parts the
+// plugin needs: search, enqueue a download, read its state, daemon state).
+package slskd
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type Client struct {
+	Base string
+	Key  string
+	HTTP *http.Client
+}
+
+func New(base, key string) *Client {
+	return &Client{Base: strings.TrimRight(base, "/"), Key: key, HTTP: &http.Client{Timeout: 20 * time.Second}}
+}
+
+// File is one file of a search response. Filename is the remote path as the
+// sharing user names it (backslash separated).
+type File struct {
+	Filename   string `json:"filename"`
+	Size       int64  `json:"size"`
+	BitRate    int    `json:"bitRate"`
+	BitDepth   int    `json:"bitDepth"`
+	SampleRate int    `json:"sampleRate"`
+	Length     int    `json:"length"`
+}
+
+// Response is one user's answer to a search.
+type Response struct {
+	Username          string `json:"username"`
+	HasFreeUploadSlot bool   `json:"hasFreeUploadSlot"`
+	UploadSpeed       int64  `json:"uploadSpeed"`
+	QueueLength       int    `json:"queueLength"`
+	Files             []File `json:"files"`
+}
+
+type searchState struct {
+	State         string `json:"state"`
+	IsComplete    bool   `json:"isComplete"`
+	ResponseCount int    `json:"responseCount"`
+}
+
+// Transfer is one download as slskd reports it.
+type Transfer struct {
+	Filename         string `json:"filename"`
+	Size             int64  `json:"size"`
+	State            string `json:"state"`
+	BytesTransferred int64  `json:"bytesTransferred"`
+}
+
+func (t Transfer) Done() bool      { return strings.Contains(t.State, "Completed") }
+func (t Transfer) Succeeded() bool { return strings.Contains(t.State, "Succeeded") }
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+"/api/v0"+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", c.Key)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("slskd is not answering: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("slskd answered %d to %s %s", resp.StatusCode, method, path)
+	}
+	if out == nil || len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// Search runs one search and returns its responses once slskd calls it
+// complete, or what it has when ctx ends. quiet is how long slskd waits
+// without a new response before it calls the search complete.
+func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, responseLimit int) ([]Response, error) {
+	id := newID()
+	err := c.do(ctx, http.MethodPost, "/searches", map[string]any{
+		"id": id, "searchText": text, "searchTimeout": quiet.Milliseconds(),
+		"responseLimit": responseLimit, "filterResponses": false,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	// The search is ours alone: remove it from slskd's list when we are done.
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.do(dctx, http.MethodDelete, "/searches/"+id, nil, nil)
+	}()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return c.responses(id)
+		case <-tick.C:
+		}
+		var st searchState
+		if err := c.do(ctx, http.MethodGet, "/searches/"+id, nil, &st); err != nil {
+			if ctx.Err() != nil {
+				return c.responses(id)
+			}
+			return nil, err
+		}
+		if st.IsComplete || strings.Contains(st.State, "Completed") {
+			return c.responses(id)
+		}
+	}
+}
+
+func (c *Client) responses(id string) ([]Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out []Response
+	err := c.do(ctx, http.MethodGet, "/searches/"+id+"/responses", nil, &out)
+	return out, err
+}
+
+// Download asks slskd to fetch one file from a user.
+func (c *Client) Download(ctx context.Context, user, filename string, size int64) error {
+	return c.do(ctx, http.MethodPost, "/transfers/downloads/"+url.PathEscape(user), []map[string]any{{"filename": filename, "size": size}}, nil)
+}
+
+// Transfer is the newest download of filename from user; ok is false when
+// slskd knows none.
+func (c *Client) Transfer(ctx context.Context, user, filename string) (Transfer, bool, error) {
+	var out struct {
+		Directories []struct {
+			Files []Transfer `json:"files"`
+		} `json:"directories"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/transfers/downloads/"+url.PathEscape(user), nil, &out); err != nil {
+		return Transfer{}, false, err
+	}
+	var found Transfer
+	ok := false
+	for _, d := range out.Directories {
+		for _, f := range d.Files {
+			if f.Filename == filename {
+				found, ok = f, true
+			}
+		}
+	}
+	return found, ok, nil
+}
+
+// LoggedIn reports whether slskd is connected and logged in to Soulseek.
+func (c *Client) LoggedIn(ctx context.Context) (bool, string, error) {
+	var out struct {
+		Server struct {
+			State      string `json:"state"`
+			IsLoggedIn bool   `json:"isLoggedIn"`
+		} `json:"server"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/application", nil, &out); err != nil {
+		return false, "", err
+	}
+	return out.Server.IsLoggedIn, out.Server.State, nil
+}
+
+func newID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}

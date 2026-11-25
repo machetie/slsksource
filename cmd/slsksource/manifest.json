@@ -1,0 +1,28 @@
+{
+  "id": "community.slsksource",
+  "version": "0.1.0",
+  "name": "SlskSource",
+  "description": "Finds music on Soulseek through your own slskd when no other source has it.",
+  "types": ["other"],
+  "idPrefixes": ["slsk"],
+  "resources": ["stream"],
+  "ether": {
+    "protocol": 1,
+    "kind": "source",
+    "capabilities": ["stream_source"],
+    "summary": "Finds music on Soulseek through your own slskd when no other source has it.",
+    "license": "GPL-3.0-only",
+    "icon": "assets/icon.svg",
+    "runtime": { "kind": "remote" },
+    "health": { "interval": "60s" },
+    "permissions": { "secrets": ["slskdApiKey"] },
+    "settings": { "$ref": "settings.schema.json" },
+    "strings": { "en": "i18n/en.json" },
+    "contributes": {
+      "source": {
+        "class": "direct",
+        "search": { "categories": [3000] }
+      }
+    }
+  }
+}

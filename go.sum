@@ -1,0 +1,4 @@
+github.com/braedonsaunders/ether v0.3.21 h1:qlqXBCP0Qewpwe6wBUp55tzuoK+L+ls3OLEWqtIA+hw=
+github.com/braedonsaunders/ether v0.3.21/go.mod h1:Fafqu21sbBBu8ot8bQG+I5qZkRHP6iAYtOE2JeDMyDQ=
+github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=

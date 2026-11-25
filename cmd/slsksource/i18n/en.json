@@ -1,0 +1,12 @@
+{
+  "summary": "Finds music on Soulseek through your own slskd when no other source has it.",
+  "slskdUrl": "Address of slskd",
+  "slskdUrlHint": "The address of your slskd daemon.",
+  "slskdApiKey": "API key for slskd",
+  "slskdApiKeyHint": "An API key listed in the slskd configuration file.",
+  "downloadsDir": "Finished downloads folder",
+  "downloadsDirHint": "The folder where slskd keeps finished downloads, which SlskSource must be able to read.",
+  "incompleteDir": "Unfinished downloads folder",
+  "losslessOnly": "Lossless releases only",
+  "maxResults": "Most releases to answer a search with"
+}
