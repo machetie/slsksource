@@ -140,15 +140,23 @@ func (c *Client) stopAndCollect(id string) ([]Response, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	_ = c.do(ctx, http.MethodPut, "/searches/"+id, nil, nil)
-	for i := 0; i < 10; i++ {
+	// slskd calls the search complete a moment before its responses can be
+	// read: while it counts responses and hands out none, ask again.
+	var out []Response
+	var err error
+	for i := 0; i < 14; i++ {
+		time.Sleep(200 * time.Millisecond)
 		var st searchState
-		if err := c.do(ctx, http.MethodGet, "/searches/"+id, nil, &st); err != nil {
+		if serr := c.do(ctx, http.MethodGet, "/searches/"+id, nil, &st); serr != nil {
 			break
 		}
-		if st.IsComplete || strings.Contains(st.State, "Completed") {
-			break
+		if !st.IsComplete && !strings.Contains(st.State, "Completed") {
+			continue
 		}
-		time.Sleep(150 * time.Millisecond)
+		out, err = c.responses(id)
+		if err != nil || len(out) > 0 || st.ResponseCount == 0 {
+			return out, err
+		}
 	}
 	return c.responses(id)
 }
