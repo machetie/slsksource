@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrBusy is slskd refusing a request because too many came at once.
+var ErrBusy = errors.New("slskd is busy")
 
 type Client struct {
 	Base string
@@ -86,6 +90,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("slskd answered 429 to %s %s: %w", method, path, ErrBusy)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("slskd answered %d to %s %s", resp.StatusCode, method, path)
 	}
@@ -100,10 +107,20 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 // without a new response before it calls the search complete.
 func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, responseLimit int) ([]Response, error) {
 	id := newID()
-	err := c.do(ctx, http.MethodPost, "/searches", map[string]any{
+	body := map[string]any{
 		"id": id, "searchText": text, "searchTimeout": quiet.Milliseconds(),
 		"responseLimit": responseLimit, "filterResponses": false,
-	}, nil)
+	}
+	err := c.do(ctx, http.MethodPost, "/searches", body, nil)
+	// slskd refuses a search with 429 when too many were started in a short
+	// while; a moment later it takes it.
+	for try := 0; err != nil && errors.Is(err, ErrBusy) && try < 3 && ctx.Err() == nil; try++ {
+		select {
+		case <-ctx.Done():
+		case <-time.After(700 * time.Millisecond):
+		}
+		err = c.do(ctx, http.MethodPost, "/searches", body, nil)
+	}
 	if err != nil {
 		return nil, err
 	}

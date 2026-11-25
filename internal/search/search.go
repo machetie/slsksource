@@ -181,7 +181,14 @@ func (s *Searcher) run(q string, fl *flight) {
 		}(i, text)
 	}
 	wg.Wait()
-	if errs[0] != nil {
+	// One search failing does not lose the other's answer.
+	failed := 0
+	for _, e := range errs {
+		if e != nil {
+			failed++
+		}
+	}
+	if failed == len(queries) {
 		s.finish(q, fl, nil, errs[0])
 		return
 	}
@@ -200,8 +207,10 @@ func (s *Searcher) run(q string, fl *flight) {
 	// the wider search fills the rest, so it adds to the exact matches and never crowds them out.
 	all := library.Group(responses, losslessOnly, 0, s.now())
 	exact := map[string]bool{}
-	for _, r := range library.Group(results[0], losslessOnly, 0, s.now()) {
-		exact[r.ID] = true
+	if errs[0] == nil {
+		for _, r := range library.Group(results[0], losslessOnly, 0, s.now()) {
+			exact[r.ID] = true
+		}
 	}
 	var first, rest []library.Release
 	for _, r := range all {
