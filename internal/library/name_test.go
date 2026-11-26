@@ -1,0 +1,230 @@
+package library
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/machetie/slsksource/internal/slskd"
+)
+
+var now = time.Unix(1_800_000_000, 0)
+
+func resp(user string, files ...string) slskd.Response {
+	r := slskd.Response{Username: user, HasFreeUploadSlot: true, UploadSpeed: 1_000_000}
+	for _, f := range files {
+		r.Files = append(r.Files, slskd.File{Filename: f, Size: 30_000_000})
+	}
+	return r
+}
+
+func one(t *testing.T, query string, files ...string) Release {
+	t.Helper()
+	got := Build([]slskd.Response{resp("u", files...)}, Options{Query: query, Now: now})
+	if len(got) != 1 {
+		t.Fatalf("want 1 release, got %d", len(got))
+	}
+	return got[0]
+}
+
+func TestJapaneseSoundtrackUnderAnArtistFolderKeepsTheArtist(t *testing.T) {
+	dir := `@@abc\Music\Capcom Sound Team\モンスターハンター3 (tri-) オリジナル・サウンドトラック\`
+	for _, q := range []string{"capcom sound team monster hunter 3 tri", ""} {
+		r := one(t, q, dir+"01 Opening.flac", dir+"02 Village.flac")
+		if want := "Capcom Sound Team - モンスターハンター3 (tri-) オリジナル・サウンドトラック [FLAC]"; r.Name != want {
+			t.Errorf("query %q: %q", q, r.Name)
+		}
+	}
+}
+
+func TestSoundtracksFolderIsNotTheArtist(t *testing.T) {
+	r := one(t, "monster hunter 3 tri", `@@abc\Music\Soundtracks\Monster Hunter Tri OST\01 Opening.flac`)
+	if r.Name != "Monster Hunter Tri OST [FLAC]" {
+		t.Errorf("no artist is made up: %q", r.Name)
+	}
+	// The files may carry the artist when the folders do not.
+	r = one(t, "capcom monster hunter", `Soundtracks\Monster Hunter Tri OST\Capcom - 01 Opening.flac`, `Soundtracks\Monster Hunter Tri OST\Capcom - 02 Village.flac`)
+	if r.Name != "Capcom - Monster Hunter Tri OST [FLAC]" {
+		t.Errorf("artist from the file names: %q", r.Name)
+	}
+}
+
+func TestSinglesFolderIsNotTheArtist(t *testing.T) {
+	r := one(t, "ghost riders attack", `Music\Singles\Attack Of The Ghost Riders [2002]\01 Attack.mp3`)
+	if r.Name != "Attack Of The Ghost Riders [2002] [MP3]" {
+		t.Errorf("%q", r.Name)
+	}
+}
+
+func TestCategoryFolderIsNotTheArtist(t *testing.T) {
+	cases := []struct{ q, file, want string }{
+		{"golden age eternal cosmic aeons", `3 death metal i-z\The Golden Age(mex) 2021 - Eternal Cosmic Aeons [FLAC]\01 Intro.flac`, "The Golden Age(mex) 2021 - Eternal Cosmic Aeons [FLAC]"},
+		{"golden age eternal cosmic aeons", `Metal\Obscure Genre\The Golden Age\Eternal Cosmic Aeons\01 Intro.flac`, "The Golden Age - Eternal Cosmic Aeons [FLAC]"},
+		{"grand theft auto vi", `Music\2026\2026 - Grand Theft Auto VI_ The Album [FLAC]\01 Song.flac`, "Grand Theft Auto VI The Album [FLAC]"},
+		// A shelf nearer than the artist, found because it has none of the query's words.
+		{"real artist album", `Real Artist\Rock Shelf\Album\01 Song.flac`, "Real Artist - Album [FLAC]"},
+		{"real artist album", `Real Artist\New\Album\01 Song.flac`, "Real Artist - Album [FLAC]"},
+	}
+	for _, c := range cases {
+		if r := one(t, c.q, c.file); r.Name != c.want {
+			t.Errorf("%s: %q, want %q", c.file, r.Name, c.want)
+		}
+	}
+}
+
+func TestYearAndCataloguePrefixesAndUnderscores(t *testing.T) {
+	cases := map[string]string{
+		`Music\2016 - case_lang_veirs\01 Song.flac`:        "case lang veirs [FLAC]",
+		`Music\(2013) - Coldplay - Atlas\01 Atlas.flac`:    "Coldplay - Atlas [FLAC]",
+		`Music\Prince\1999\01 1999.flac`:                   "Prince - 1999 [FLAC]",
+		`Music\[ABC-123] Some_Artist - Album\01 Song.flac`: "Some Artist - Album [FLAC]",
+		`Pixies\Singles\Doolittle\01 Song.flac`:            "Pixies - Doolittle [FLAC]",
+	}
+	for f, want := range cases {
+		if r := one(t, "", f); r.Name != want {
+			t.Errorf("%s: %q, want %q", f, r.Name, want)
+		}
+	}
+}
+
+func TestArtistFromFileNames(t *testing.T) {
+	d := `Music\Misc\Some Album\`
+	r := one(t, "", d+"01 - Band Name - First.flac", d+"02 - Band Name - Second.flac", d+"03 - Band Name - Third.flac")
+	if r.Name != "Band Name - Some Album [FLAC]" {
+		t.Errorf("NN - Artist - Title: %q", r.Name)
+	}
+	r = one(t, "", d+"Band Name - First.mp3", d+"Band Name - Second.mp3", d+"Other - Third.mp3")
+	if r.Name != "Band Name - Some Album [MP3]" {
+		t.Errorf("most files: %q", r.Name)
+	}
+	r = one(t, "", d+"01 First.mp3", d+"02 Second.mp3")
+	if r.Name != "Misc - Some Album [MP3]" {
+		t.Errorf("no common prefix falls back to the path: %q", r.Name)
+	}
+}
+
+func dump(n int, dir string, special ...string) []string {
+	var out []string
+	for i := 0; i < n; i++ {
+		out = append(out, fmt.Sprintf(`%s\Random Song %03d.mp3`, dir, i))
+	}
+	return append(out, special...)
+}
+
+func TestDumpFolderOfThreeHundredFilesIsCutToTheMatchingFile(t *testing.T) {
+	dir := `Share\Misc stuff`
+	files := dump(300, dir, dir+`\Cool Artist - Great Track.mp3`)
+	r := one(t, "cool artist great track", files...)
+	found := false
+	for _, f := range r.Files {
+		found = found || f.Remote == dir+`\Cool Artist - Great Track.mp3`
+	}
+	if len(r.Files) != 40 || !found {
+		t.Fatalf("the match and siblings up to 40: %d files, match kept %t", len(r.Files), found)
+	}
+	if r.Name != "Cool Artist - Great Track [MP3]" {
+		t.Errorf("named after the file: %q", r.Name)
+	}
+	if r.ID == releaseID("u", dir) {
+		t.Error("a cut release does not take the whole folder's id")
+	}
+}
+
+func TestLooseDumpFolderKeepsOnlyTheMatchingFile(t *testing.T) {
+	dir := `Share\Music`
+	r := one(t, "cool artist great track", dump(300, dir, dir+`\Cool Artist - Great Track.mp3`)...)
+	if len(r.Files) != 1 || r.Name != "Cool Artist - Great Track [MP3]" {
+		t.Errorf("%d files, %q", len(r.Files), r.Name)
+	}
+}
+
+func TestLargeAlbumFolderKeepsTheMatchAndItsSiblingsUpToForty(t *testing.T) {
+	dir := `Music\Various Games\Big Collection`
+	var files []string
+	for i := 0; i < 300; i++ {
+		files = append(files, fmt.Sprintf(`%s\%03d Song %03d.flac`, dir, i, i))
+	}
+	files = append(files, dir+`\150 Hero Theme.flac`, dir+`\Artist Name - Hero Theme.flac`)
+	r := one(t, "artist name hero theme", files...)
+	if len(r.Files) != 40 {
+		t.Fatalf("matches plus siblings, capped at 40: %d", len(r.Files))
+	}
+	found := false
+	for _, f := range r.Files {
+		found = found || strings.HasSuffix(f.Remote, `Artist Name - Hero Theme.flac`)
+	}
+	if !found {
+		t.Error("the matching file is kept")
+	}
+	// No file in a big folder matches: the folder is whole, to 200 files.
+	r = one(t, "nothing here", dump(250, `Music\Some Artist\Everything`)...)
+	if len(r.Files) != 200 || r.ID == releaseID("u", `Music\Some Artist\Everything`) {
+		t.Errorf("never more than 200 files: %d", len(r.Files))
+	}
+}
+
+func TestSingleMatchingFileInALooseFolderIsAOneFileRelease(t *testing.T) {
+	r := one(t, "some artist some title", `Music\Singles\Some Artist - Some Title.mp3`)
+	if len(r.Files) != 1 || r.Name != "Some Artist - Some Title [MP3]" {
+		t.Errorf("%d files, %q", len(r.Files), r.Name)
+	}
+	if r.ID != releaseID("u", `Music\Singles`) {
+		t.Error("nothing was cut away, the id is the folder's")
+	}
+	// The artist from the folder above, the title from the file.
+	r = one(t, "some artist some title", `Some Artist\Music\03 Some Title.flac`, `Some Artist\Music\04 Other Thing.flac`)
+	if len(r.Files) != 1 || r.Name != "Some Artist - Some Title [FLAC]" {
+		t.Errorf("%d files, %q", len(r.Files), r.Name)
+	}
+}
+
+func TestAFileNamedAfterTheQueryRanksAboveAFolderThatOnlyIs(t *testing.T) {
+	responses := []slskd.Response{
+		{Username: "folder", HasFreeUploadSlot: true, UploadSpeed: 20_000_000, Files: []slskd.File{{Filename: `Artist\Track Title\01 Intro.flac`, Size: 1000}}},
+		{Username: "file", Files: []slskd.File{{Filename: `Music\Misc\Artist - Track Title.mp3`, Size: 1000}}},
+		{Username: "other", HasFreeUploadSlot: true, Files: []slskd.File{{Filename: `Artist\Album\03 Track Title.flac`, Size: 1000}}},
+	}
+	got := Build(responses, Options{Query: "artist track title", Now: now})
+	if got[2].User != "folder" {
+		t.Errorf("order: %s %s %s", got[0].User, got[1].User, got[2].User)
+	}
+}
+
+func TestPlausibleAudioAttributesRankAheadOfNone(t *testing.T) {
+	responses := []slskd.Response{
+		{Username: "bare", Files: []slskd.File{{Filename: `A\Album One\01 Song.mp3`, Size: 1000}}},
+		{Username: "full", Files: []slskd.File{{Filename: `A\Album Two\01 Song.mp3`, Size: 1000, Length: 215, BitRate: 320}}},
+		{Username: "odd", Files: []slskd.File{{Filename: `A\Album Three\01 Song.mp3`, Size: 1000, Length: 4, BitRate: 320}}},
+	}
+	got := Group(responses, false, 10, now)
+	if got[0].User != "full" {
+		t.Errorf("order: %s %s %s", got[0].User, got[1].User, got[2].User)
+	}
+	f := got[0].Files[0]
+	if f.Length != 215 || f.BitRate != 320 {
+		t.Errorf("attributes are carried to the stored files: %+v", f)
+	}
+}
+
+func TestAnOldStateFileWithoutTheNewFieldsStillLoads(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "releases.json")
+	old := `[{"id":"abc","name":"Old - Album [FLAC]","user":"u","dir":"Old\\Album","files":[{"path":"01 A.flac","remote":"Old\\Album\\01 A.flac","size":123}],"size":123,"lossless":true,"at":"2026-01-01T00:00:00Z"}]`
+	if err := os.WriteFile(p, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(p)
+	r, ok := s.Get("abc")
+	if !ok || len(r.Files) != 1 || r.Files[0].Size != 123 || r.Files[0].Length != 0 || r.Name != "Old - Album [FLAC]" {
+		t.Fatalf("old release: %+v %t", r, ok)
+	}
+	s.Add([]Release{{ID: "n", At: time.Now(), Files: []File{{Path: "a", Remote: "a", Size: 1, Length: 200, BitRate: 320}}}}, time.Now())
+	if g, _ := NewStore(p).Get("n"); g.Files[0].Length != 200 || g.Files[0].BitRate != 320 {
+		t.Errorf("new fields survive a restart: %+v", g)
+	}
+	if b, _ := os.ReadFile(p); strings.Contains(string(b), `"bitDepth"`) {
+		t.Error("empty attributes are not written")
+	}
+}

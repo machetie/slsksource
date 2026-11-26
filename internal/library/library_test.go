@@ -33,7 +33,7 @@ func TestGroupNamesAndOrdersReleases(t *testing.T) {
 	if got[0].User != "fast" || got[1].User != "lossy" || got[2].User != "slow" {
 		t.Fatalf("order: %s, %s, %s", got[0].User, got[1].User, got[2].User)
 	}
-	if got[0].Name != "Amani Amara - (2026) Mare [FLAC]" {
+	if got[0].Name != "Amani Amara - Mare [FLAC]" {
 		t.Errorf("name: %q", got[0].Name)
 	}
 	box := got[2]

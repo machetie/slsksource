@@ -20,6 +20,9 @@ import (
 // ErrBusy is slskd refusing a request because too many came at once.
 var ErrBusy = errors.New("slskd is busy")
 
+// ErrUnreachable is slskd not answering at all: nothing reached Soulseek.
+var ErrUnreachable = errors.New("slskd is not answering")
+
 type Client struct {
 	Base string
 	Key  string
@@ -38,7 +41,9 @@ type File struct {
 	BitRate    int    `json:"bitRate"`
 	BitDepth   int    `json:"bitDepth"`
 	SampleRate int    `json:"sampleRate"`
-	Length     int    `json:"length"`
+	Length     int    `json:"length"` // seconds
+	// IsVariableBitRate is set by slskd when the file's bit rate varies.
+	IsVariableBitRate bool `json:"isVariableBitRate"`
 }
 
 // Response is one user's answer to a search.
@@ -86,7 +91,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("slskd is not answering: %w", err)
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
