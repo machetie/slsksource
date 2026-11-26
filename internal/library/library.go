@@ -140,7 +140,8 @@ func Build(responses []slskd.Response, o Options) []Release {
 			if fo == nil {
 				fo = &folder{user: r.Username, dir: k.dir}
 				// A fast, free uploader first; a queue or a slow line last.
-				fo.speed = float64(r.UploadSpeed) / 1e6
+				// Capped: a peer that reports an absurd speed must not outrank a better match.
+				fo.speed = min(float64(r.UploadSpeed)/1e6, 25)
 				if r.HasFreeUploadSlot {
 					fo.speed += 20
 				}

@@ -185,7 +185,11 @@ func pathArtist(above, lower []string, limit int, qw []string) string {
 	if len(qw) > 0 {
 		hit := func(s string) bool { return anyWord(newWordSet(Normalize(s)), qw) }
 		anyHit := false
-		for _, s := range append(append([]string{}, cands...), lower...) {
+		// Only the folders above are compared with each other: an album-only query
+		// ("hotel california") matches the album folder and must not cost the artist
+		// folder above it its place.
+		_ = lower
+		for _, s := range cands {
 			anyHit = anyHit || hit(s)
 		}
 		if anyHit {
@@ -235,15 +239,25 @@ func albumName(r *Release, parts []string, qw []string) string {
 	if leaf == "" {
 		leaf = strings.TrimSpace(parts[len(parts)-1])
 	}
-	artist := commonArtist(r.Files)
+	// Three or more files agreeing on "Artist - " in front of varying titles is strong
+	// evidence. Fewer is not: "01 - Title - Subtitle" reads exactly like "01 - Artist -
+	// Title", so there the folders decide.
+	artist := ""
+	if len(r.Files) >= 3 {
+		artist = commonArtist(r.Files)
+	}
 	// "Artist - Album" folders already say it; without a query to check a folder above
 	// against, trust the leaf.
-	if artist == "" && !(len(qw) == 0 && strings.Contains(leaf, " - ")) {
+	leafSaysBoth := strings.Contains(leaf, " - ")
+	if artist == "" && !(len(qw) == 0 && leafSaysBoth) {
 		above := make([]string, 0, 3)
 		for i := len(parts) - 2; i >= 0; i-- {
 			above = append(above, parts[i])
 		}
 		artist = pathArtist(above, []string{leaf}, 3, qw)
+	}
+	if artist == "" && !leafSaysBoth {
+		artist = commonArtist(r.Files)
 	}
 	if artist == "" || containsNorm(leaf, artist) {
 		return leaf
@@ -253,17 +267,27 @@ func albumName(r *Release, parts []string, qw []string) string {
 
 func fileName(parts []string, qw []string, f File) string {
 	base := strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
-	if a, t, ok := fileArtist(base); ok {
-		return a + " - " + t
-	}
 	title := tidy(stripTrackNo(base))
 	above := make([]string, 0, 4)
 	for i := len(parts) - 1; i >= 0; i-- {
 		above = append(above, parts[i])
 	}
-	artist := pathArtist(above, []string{title}, 4, qw)
-	if artist == "" || containsNorm(title, artist) {
-		return title
+	// A file name whose two halves both carry words of the query ("Cool Artist - Great
+	// Track" for that search) names artist and title itself, whatever folder it lies in.
+	if a, t, ok := fileArtist(base); ok && len(qw) > 0 &&
+		anyWord(newWordSet(Normalize(a)), qw) && anyWord(newWordSet(Normalize(t)), qw) {
+		return a + " - " + t
 	}
-	return artist + " - " + title
+	// Otherwise the folders first; the file's own "Artist - Title" only when they show no
+	// artist: "Title - Subtitle" reads the same.
+	if artist := pathArtist(above, []string{title}, 4, qw); artist != "" {
+		if containsNorm(title, artist) {
+			return title
+		}
+		return artist + " - " + title
+	}
+	if a, t, ok := fileArtist(base); ok {
+		return a + " - " + t
+	}
+	return title
 }

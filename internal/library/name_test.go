@@ -228,3 +228,26 @@ func TestAnOldStateFileWithoutTheNewFieldsStillLoads(t *testing.T) {
 		t.Error("empty attributes are not written")
 	}
 }
+
+func TestATitleWithASubtitleIsNotTakenForTheArtist(t *testing.T) {
+	cases := []struct{ query, file, want string }{
+		{"hotel california", `Music\Eagles\Hotel California\01 - Hotel California - Live.flac`, "Eagles - Hotel California [FLAC]"},
+		{"hotel california", `Music\Eagles\Greatest\01 - Hotel California - Live.flac`, "Eagles - Greatest [FLAC]"},
+		{"daft punk", `Music\Daft Punk\Homework\01 - Daftendirekt - Intro.mp3`, "Daft Punk - Homework [MP3]"},
+		{"the dark side", `Music\Pink Floyd - The Dark Side of the Moon\01 - Speak to Me - Breathe.flac`, "Pink Floyd - The Dark Side of the Moon [FLAC]"},
+	}
+	for _, c := range cases {
+		got := Build([]slskd.Response{{Username: "u", Files: []slskd.File{{Filename: c.file, Size: 30_000_000}}}}, Options{Query: c.query, Limit: 10, Now: time.Unix(1_800_000_000, 0)})
+		if len(got) != 1 || got[0].Name != c.want {
+			t.Errorf("%s: got %v, want %q", c.file, names(got), c.want)
+		}
+	}
+}
+
+func names(rs []Release) []string {
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Name)
+	}
+	return out
+}
