@@ -171,7 +171,8 @@ func TestATransferThatSlskdGaveUpOnFailsThePlay(t *testing.T) {
 	if time.Since(started) > 400*time.Millisecond {
 		t.Errorf("a dead transfer is noticed before the stall timeout: %s", time.Since(started))
 	}
-	// The next play may try again.
+	// The next play may try again once the cool-down is over.
+	endCooldown(s)
 	_, _ = get(t, s, "")
 	if d.downloads != 2 {
 		t.Errorf("a failed download can be started again, got %d", d.downloads)
@@ -393,6 +394,7 @@ func TestTheRescueSearchRunsOncePerFileAndTenMinutesAndAFailedUserIsSkippedOnRet
 	s.mu.Lock()
 	for _, p := range s.plays {
 		p.rescuedAt = time.Now().Add(-11 * time.Minute)
+		p.coolUntil = time.Time{}
 	}
 	s.mu.Unlock()
 	_, _ = get(t, s, "")
@@ -440,5 +442,14 @@ func TestAnOpenThatDeliversNothingFailsWithinItsLimit(t *testing.T) {
 	}
 	if took := time.Since(started); took < 150*time.Millisecond || took > time.Second {
 		t.Errorf("took %s", took)
+	}
+}
+
+// endCooldown ends every file's cool-down, as the passing of time would.
+func endCooldown(s *Server) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.plays {
+		p.coolUntil = time.Time{}
 	}
 }

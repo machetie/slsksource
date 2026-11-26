@@ -209,6 +209,11 @@ func main() {
 				if idx < 0 {
 					return sdk.OpenStreamResponse{}, fmt.Errorf("release %s has no such file", req.StreamID)
 				}
+				// A file whose uploaders all failed lately is not asked for again:
+				// say so now, so Ether can pick another source.
+				if reason, cooling := player.Cooling(r.User, r.Files[idx]); cooling {
+					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", r.Files[idx].Path, reason))
+				}
 				// The download starts now, in its own time: Ether wants the URL
 				// within 3 s and reads the bytes as they arrive.
 				go func(f library.File) {
