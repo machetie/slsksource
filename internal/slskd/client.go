@@ -153,7 +153,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		// Outside the search routes slskd reports "not logged in" as a 500
 		// carrying the Soulseek client's own words.
-		if strings.Contains(string(raw), "must be connected and logged in") {
+		// (the body is that sentence and nothing before it: no name a user
+		// chose can stand in for it).
+		if resp.StatusCode == http.StatusInternalServerError &&
+			strings.HasPrefix(strings.TrimLeft(string(raw), "\" \t\r\n"), "The server connection must be connected and logged in") {
 			return fmt.Errorf("slskd answered %d to %s %s%s: %w", resp.StatusCode, method, path, said(raw), ErrNotConnected)
 		}
 		return fmt.Errorf("slskd answered %d to %s %s%s", resp.StatusCode, method, path, said(raw))

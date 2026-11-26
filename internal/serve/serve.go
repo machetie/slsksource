@@ -135,6 +135,13 @@ type play struct {
 	unsure bool
 	// why is the latest failure of a source in this pass.
 	why string
+	// sizeSeen is the largest size any request has seen sizeUser's arriving
+	// file at, and grewAt when it was last seen larger than before: a user
+	// who has delivered is given up on only after Stall without growth,
+	// wherever in the file a request happens to be waiting.
+	sizeUser string
+	sizeSeen int64
+	grewAt   time.Time
 	// revivedAt is when slskd's records were last read to see whether a
 	// cooling file is arriving after all (wall clock; see reviveEvery).
 	revivedAt time.Time
@@ -513,6 +520,21 @@ func (s *Server) succeeded(user string, f library.File) {
 	defer s.mu.Unlock()
 	p := s.state(user, f)
 	p.failures, p.coolUntil, p.coolReason, p.tried, p.why = 0, time.Time{}, "", nil, ""
+}
+
+// growth notes the size of src's arriving file as a request sees it, and
+// returns when it was last seen to grow (the first sight counts).
+func (s *Server) growth(user string, f library.File, src Source, size int64) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.state(user, f)
+	// Wall time, like the Stall it is measured against.
+	if now := time.Now(); p.sizeUser != src.User {
+		p.sizeUser, p.sizeSeen, p.grewAt = src.User, size, now
+	} else if size > p.sizeSeen {
+		p.sizeSeen, p.grewAt = size, now
+	}
+	return p.grewAt
 }
 
 // grew is whether a partial file is bigger than base, its size when the
@@ -1107,10 +1129,6 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 	// The bytes slskd last reported for sawFrom's transfer, as this reader saw
 	// them: the count rising between two looks is this attempt delivering.
 	sawFrom, sawBytes := "", int64(-1)
-	// The size of the arriving file when this reader first saw it (-1: not
-	// seen yet), and from whom: a file that has grown since is being
-	// delivered, wherever in it this reader is waiting.
-	sizeFrom, sizeFirst := "", int64(-1)
 	for pos <= end {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1120,14 +1138,9 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if !complete {
 			p, _ = s.partial(src.User, src.File)
 		}
-		if sizeFrom != src.User {
-			sizeFrom, sizeFirst = src.User, -1
-			if p != "" && !complete {
-				if st, err := os.Stat(p); err == nil {
-					sizeFirst = st.Size()
-				}
-			} else if p == "" {
-				sizeFirst = 0 // nothing on disk yet: any byte later is growth
+		if p != "" && !complete {
+			if st, err := os.Stat(p); err == nil {
+				s.growth(user, f, src, st.Size())
 			}
 		}
 		if !counted && (complete || !asking && grew(p, base)) {
@@ -1212,10 +1225,11 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		}
 		if pos == start && time.Since(begin) > s.openLimit() {
 			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
-			if size := s.partialSize(src); sizeFrom == src.User && size > sizeFirst {
-				// The file grew while this request waited: the user is
-				// delivering, only not yet the part asked for (a seek ahead
-				// of the download). Nobody is blamed.
+			if size := s.partialSize(src); size > 0 && time.Since(s.growth(user, f, src, size)) < s.stall() {
+				// The user has delivered, and not long ago: this request
+				// waits ahead of the download (a seek), or the user pauses.
+				// It is given up on only after Stall without growth, like
+				// for a request that is playing. Nobody is blamed here.
 				return fmt.Errorf("bytes %d on have not arrived in %s", pos, s.openLimit())
 			}
 			if s.clock().Sub(s.startedAt(user, f)) < s.firstByte() {
