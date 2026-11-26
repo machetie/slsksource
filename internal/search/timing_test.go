@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -125,7 +126,7 @@ func TestAnAnswerIsReusedForAboutTwoMinutesThenSearchedAgain(t *testing.T) {
 func TestBudgetCountsOnlySearchesSentToSlskd(t *testing.T) {
 	d := &scripted{
 		files: map[string]string{"one": `A\B\01 x.flac`, "two": `A\C\01 x.flac`, "three": `A\D\01 x.flac`, "four": `A\E\01 x.flac`},
-		err:   map[string]error{"busy": slskd.ErrBusy, "down": slskd.ErrUnreachable},
+		err:   map[string]error{"busy": fmt.Errorf("%w: %w", slskd.ErrNotStarted, slskd.ErrBusy), "down": fmt.Errorf("%w: %w", slskd.ErrNotStarted, slskd.ErrUnreachable)},
 	}
 	s := scriptedSearcher(t, d)
 	s.Budget, s.Window = 2, 220*time.Second

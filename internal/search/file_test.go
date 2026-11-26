@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestFindFileSpendsTheSearchBudgetAndNeverSearchesWithoutIt(t *testing.T) {
 		t.Errorf("no search beyond the budget: %q", d.texts)
 	}
 	// A search that never reached Soulseek is given back.
-	d2 := &answering{err: slskd.ErrUnreachable}
+	d2 := &answering{err: fmt.Errorf("%w: %w", slskd.ErrNotStarted, slskd.ErrUnreachable)}
 	s2 := scriptedSearcher(t, d2)
 	s2.Budget, s2.Window = 1, time.Hour
 	_, _ = s2.FindFile(context.Background(), f)

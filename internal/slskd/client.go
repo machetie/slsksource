@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,6 +27,13 @@ var ErrUnreachable = errors.New("slskd is not answering")
 // ErrNotConnected is slskd refusing a request because it is not connected and
 // logged in to the Soulseek server (HTTP 409): nothing reached Soulseek.
 var ErrNotConnected = errors.New("slskd is not connected to Soulseek")
+
+// ErrNotStarted marks the failure of a search's initial POST, whatever the
+// cause (it wraps it, so errors.Is still finds ErrBusy, ErrUnreachable or
+// ErrNotConnected): slskd did not accept the search, so nothing reached
+// Soulseek. It is never returned when the POST ended by timeout or a cancelled
+// context, since slskd may have accepted the search by then.
+var ErrNotStarted = errors.New("slskd did not start the search")
 
 // ErrNotEnqueued is slskd accepting a download request yet enqueueing no file
 // from it: no transfer exists and none will start.
@@ -150,7 +158,13 @@ func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, r
 		err = c.do(ctx, http.MethodPost, "/searches", body, nil)
 	}
 	if err != nil {
-		return nil, err
+		if endedByTime(ctx, err) {
+			// slskd may have registered the search before we gave up: stop it,
+			// and do not claim that it never started.
+			go c.forget(id)
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
 	// The search is ours alone: remove it from slskd's list when we are done.
 	defer func() {
@@ -177,6 +191,26 @@ func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, r
 			return c.responses(id)
 		}
 	}
+}
+
+// endedByTime reports a call that got no answer because of a timeout or a
+// cancelled context, where slskd may or may not have carried the request out.
+// An answer of slskd (429, 409, 500...) is a refusal, never this.
+func endedByTime(ctx context.Context, err error) bool {
+	if !errors.Is(err, ErrUnreachable) {
+		return false
+	}
+	var ne net.Error
+	return ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		(errors.As(err, &ne) && ne.Timeout())
+}
+
+// forget stops and removes a search that may be running in slskd, best effort.
+func (c *Client) forget(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = c.do(ctx, http.MethodPut, "/searches/"+id, nil, nil)
+	_ = c.do(ctx, http.MethodDelete, "/searches/"+id, nil, nil)
 }
 
 // stopAndCollect ends a search that is still running and returns what it

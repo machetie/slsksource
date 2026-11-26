@@ -7,6 +7,8 @@ package config
 
 import (
 	"encoding/json"
+	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,36 +41,51 @@ func LoadProcess() Process {
 		TLSKey:   env("SLSKSOURCE_TLS_KEY", ""),
 		StateDir: env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
 
-		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER"),
-		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT"),
-		SearchQuiet:  envDuration("SLSKSOURCE_SEARCH_QUIET"),
-		CacheTTL:     envDuration("SLSKSOURCE_CACHE_TTL"),
-		SearchBudget: envInt("SLSKSOURCE_SEARCH_BUDGET"),
-		BudgetWindow: envDuration("SLSKSOURCE_SEARCH_WINDOW"),
+		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER", 200*time.Millisecond, 10*time.Second),
+		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT", time.Second, time.Minute),
+		SearchQuiet:  envDuration("SLSKSOURCE_SEARCH_QUIET", 500*time.Millisecond, 30*time.Second),
+		CacheTTL:     envDuration("SLSKSOURCE_CACHE_TTL", 5*time.Second, time.Hour),
+		SearchBudget: envInt("SLSKSOURCE_SEARCH_BUDGET", 1, 200),
+		BudgetWindow: envDuration("SLSKSOURCE_SEARCH_WINDOW", 10*time.Second, time.Hour),
 	}
 }
 
-// envDuration reads a duration ("2.5s", "2m") or a number of seconds; 0 when
-// unset or not understood, which selects the default.
-func envDuration(k string) time.Duration {
+// envDuration reads a duration ("2.5s", "2m") or a number of seconds between
+// min and max. It is 0, which selects the default, when the variable is unset;
+// a value that is not understood, not finite or out of range also gives 0, with
+// one log line naming the variable and the bad value.
+func envDuration(k string, min, max time.Duration) time.Duration {
 	v := env(k, "")
 	if v == "" {
 		return 0
 	}
-	if d, err := time.ParseDuration(v); err == nil && d > 0 {
-		return d
+	d, ok := time.Duration(0), false
+	if pd, err := time.ParseDuration(v); err == nil {
+		d, ok = pd, true
+	} else if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) &&
+		f >= min.Seconds() && f <= max.Seconds() { // checked in seconds: no overflow
+		d, ok = time.Duration(f*float64(time.Second)), true
 	}
-	if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
-		return time.Duration(f * float64(time.Second))
+	if !ok || d < min || d > max {
+		log.Printf("slsksource: %s=%q is not a duration from %s to %s (such as \"2.5s\" or plain seconds); using the default", k, v, min, max)
+		return 0
 	}
-	return 0
+	return d
 }
 
-func envInt(k string) int {
-	if n, err := strconv.Atoi(env(k, "")); err == nil && n > 0 {
-		return n
+// envInt reads a whole number between min and max; 0 (the default) when
+// unset, or not understood or out of range, which is logged.
+func envInt(k string, min, max int) int {
+	v := env(k, "")
+	if v == "" {
+		return 0
 	}
-	return 0
+	n, err := strconv.Atoi(v)
+	if err != nil || n < min || n > max {
+		log.Printf("slsksource: %s=%q is not a whole number from %d to %d; using the default", k, v, min, max)
+		return 0
+	}
+	return n
 }
 
 // Settings are the owner-editable settings (keys match settings.schema.json).
@@ -102,7 +119,10 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 	case bool:
 		s.LosslessOnly = v
 	case string:
-		s.LosslessOnly = v == "true" || v == "1"
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			s.LosslessOnly = true
+		}
 	}
 	switch v := m["maxResults"].(type) {
 	case float64:
@@ -112,6 +132,8 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 	case string:
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 			s.MaxResults = n
+		} else {
+			log.Printf("slsksource: maxResults %q is not a number; using %d", v, s.MaxResults)
 		}
 	}
 	s.SlskdURL = strings.TrimRight(s.SlskdURL, "/")
@@ -126,6 +148,7 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 		errs["/incompleteDir"] = "Enter the full path of the folder."
 	}
 	if s.MaxResults < 5 || s.MaxResults > 100 {
+		log.Printf("slsksource: maxResults %d is outside 5 to 100; using 30", s.MaxResults)
 		s.MaxResults = 30
 	}
 	return s, errs

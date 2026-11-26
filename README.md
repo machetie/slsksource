@@ -55,7 +55,15 @@ seconds). Unset means the default.
 | `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of the budget. |
 
 Only searches that reach slskd count against the budget; answers from the cache are
-free. A search slskd refuses (429) or cannot be reached for is given back.
+free. A search that slskd did not start (refused with 429 or 409, any other error
+on starting it, or not reachable) is given back; a search it accepted is never given
+back. While slskd answers that it is not connected to Soulseek, new searches fail at
+once for 5 s without asking it again.
+
+Each setting has bounds: `SLSKSOURCE_FIRST_ANSWER` 0.2 s to 10 s, `_SEARCH_WAIT` 1 s to
+60 s, `_SEARCH_QUIET` 0.5 s to 30 s, `_CACHE_TTL` 5 s to 1 h, `_SEARCH_BUDGET` 1 to 200,
+`_SEARCH_WINDOW` 10 s to 1 h. A value that is not understood, not finite or out of
+range is logged (variable, value) and the default is used.
 
 ## Build and test
 

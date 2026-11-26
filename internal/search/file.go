@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"errors"
 	"path"
 	"regexp"
 	"sort"
@@ -11,7 +10,6 @@ import (
 	"unicode"
 
 	"github.com/machetie/slsksource/internal/library"
-	"github.com/machetie/slsksource/internal/slskd"
 )
 
 var trackNo = regexp.MustCompile(`^\s*\d{1,3}(?:\s*[-._)]\s*\d{1,3})?(?:\s*[-._)]+\s*|\s+)`)
@@ -40,12 +38,18 @@ func squash(s string) string {
 	return b.String()
 }
 
+// maxRescued is how many other users FindFile returns at most, best first. The
+// caller drops the users it already tried, so more than the few it needs are
+// returned.
+const maxRescued = 12
+
 // FindFile runs one extra Soulseek search for a file whose known uploaders
 // have all failed, and returns other users offering the same file: the same
 // name (ignoring track number and punctuation), the same extension and the same
 // size in bytes. Best first: a free upload slot, the faster
 // upload. The search is paid from the same budget as every other; with the
-// budget spent it returns ErrTooManySearches and searches nothing.
+// budget spent it returns ErrTooManySearches and searches nothing, and while
+// slskd is known to be logged out it fails at once with ErrNotConnected.
 func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy, error) {
 	text := fileStem(f.Path)
 	if text == "" || f.Size <= 0 {
@@ -55,7 +59,11 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 	if !ok {
 		return nil, errNotConfigured
 	}
-	if s.take(1) == 0 {
+	if err := s.notConnected(); err != nil {
+		return nil, err
+	}
+	slots := s.take(1)
+	if len(slots) == 0 {
 		return nil, ErrTooManySearches
 	}
 	quiet := 3 * time.Second
@@ -63,9 +71,7 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 		quiet = s.Quiet
 	}
 	res, err := d.Search(ctx, text, quiet, 100)
-	if errors.Is(err, slskd.ErrBusy) || errors.Is(err, slskd.ErrUnreachable) {
-		s.refund() // it never reached Soulseek
-	}
+	s.refundIfNotStarted(slots[0], err)
 	if err != nil {
 		return nil, err
 	}
@@ -110,9 +116,9 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 		}
 		return a.User < b.User
 	})
-	out := make([]library.Copy, 0, 3)
+	out := make([]library.Copy, 0, maxRescued)
 	for _, c := range list {
-		if len(out) == 3 {
+		if len(out) == maxRescued {
 			break
 		}
 		out = append(out, c.Copy)

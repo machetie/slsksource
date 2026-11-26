@@ -63,14 +63,26 @@ type Searcher struct {
 	mu      sync.Mutex
 	entries map[string]*entry
 	started []time.Time
+
+	// down is set while slskd is known to be logged out of Soulseek: until
+	// downUntil a new search fails at once with downErr instead of asking
+	// slskd (and taking budget) again. A search that succeeds clears it.
+	down      bool
+	downUntil time.Time
+	downErr   error
 }
+
+// notConnectedFor is how long a "slskd is not connected" answer is believed;
+// the first search after it asks slskd again.
+const notConnectedFor = 5 * time.Second
 
 // ErrTooManySearches is returned instead of an empty answer when the search
 // budget is spent: an empty answer would be remembered as "nobody has it".
 var ErrTooManySearches = errors.New("too many Soulseek searches in a short while; try again in a few minutes")
 
-// take reserves up to want searches from the budget and reports how many it got.
-func (s *Searcher) take(want int) int {
+// take reserves up to want searches from the budget and returns their slots,
+// which refund takes back.
+func (s *Searcher) take(want int) []time.Time {
 	budget, window := s.Budget, s.Window
 	if budget <= 0 {
 		budget = DefaultBudget
@@ -92,19 +104,69 @@ func (s *Searcher) take(want int) int {
 	if got < 0 {
 		got = 0
 	}
-	for i := 0; i < got; i++ {
+	slots := make([]time.Time, got)
+	for i := range slots {
+		slots[i] = now
 		s.started = append(s.started, now)
 	}
-	return got
+	return slots
 }
 
-// refund gives back a search that never reached Soulseek.
-func (s *Searcher) refund() {
+// refund gives back the slot of a search that never reached Soulseek (a slot
+// that has already left the window is not there to give back).
+func (s *Searcher) refund(slot time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n := len(s.started); n > 0 {
-		s.started = s.started[:n-1]
+	for i, t := range s.started {
+		if t.Equal(slot) {
+			s.started = append(s.started[:i], s.started[i+1:]...)
+			return
+		}
 	}
+}
+
+// refundIfNotStarted gives the slot back when slskd did not accept the search,
+// whatever the reason; a search it accepted is never given back, even if a
+// later call for it failed. It also keeps track of slskd being logged out.
+func (s *Searcher) refundIfNotStarted(slot time.Time, err error) {
+	if errors.Is(err, slskd.ErrNotStarted) {
+		s.refund(slot)
+	}
+	s.noteResult(err)
+}
+
+// noteResult remembers that slskd is logged out of Soulseek, or that it is
+// not any more, and logs each change once.
+func (s *Searcher) noteResult(err error) {
+	switch {
+	case errors.Is(err, slskd.ErrNotConnected):
+		s.mu.Lock()
+		was := s.down
+		s.down, s.downUntil, s.downErr = true, s.now().Add(notConnectedFor), err
+		s.mu.Unlock()
+		if !was {
+			log.Printf("slsksource: slskd is not connected to Soulseek, searches fail until it is: %v", err)
+		}
+	case err == nil:
+		s.mu.Lock()
+		was := s.down
+		s.down, s.downErr = false, nil
+		s.mu.Unlock()
+		if was {
+			log.Printf("slsksource: slskd is connected to Soulseek again")
+		}
+	}
+}
+
+// notConnected is the error to answer at once while slskd is known to be
+// logged out, nil when slskd should be asked.
+func (s *Searcher) notConnected() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.down && s.now().Before(s.downUntil) {
+		return s.downErr
+	}
+	return nil
 }
 
 // entry is the result of one query: it grows while its searches finish.
@@ -787,6 +849,7 @@ func (s *Searcher) Releases(ctx context.Context, query, purpose string) ([]libra
 	if s.entries == nil {
 		s.entries = map[string]*entry{}
 	}
+	s.pruneLocked(fresh)
 	e := s.entries[q]
 	if e != nil {
 		e.mu.Lock()
@@ -798,17 +861,9 @@ func (s *Searcher) Releases(ctx context.Context, query, purpose string) ([]libra
 		}
 	}
 	if e == nil {
-		for k, old := range s.entries {
-			old.mu.Lock()
-			gone := old.finished && s.now().Sub(old.at) > 5*fresh
-			old.mu.Unlock()
-			if gone {
-				delete(s.entries, k)
-			}
-		}
 		e = &entry{at: s.now(), done: make(chan struct{})}
 		s.entries[q] = e
-		go s.run(q, query, e)
+		go s.run(q, query, e, fresh)
 	}
 	s.mu.Unlock()
 	timer := time.NewTimer(first)
@@ -845,8 +900,10 @@ func (s *Searcher) Releases(ctx context.Context, query, purpose string) ([]libra
 // run is the search for everyone asking the query; it outlives the request
 // that started it, so a caller that gave up early does not waste it. Each
 // search that finishes adds to the entry's releases.
-func (s *Searcher) run(q, raw string, e *entry) {
+func (s *Searcher) run(q, raw string, e *entry, fresh time.Duration) {
 	defer close(e.done)
+	// An idle service keeps nothing: once the entry has gone stale, drop it.
+	defer func() { time.AfterFunc(fresh+time.Second, func() { s.prune(fresh) }) }()
 	wait, quiet := s.Wait, s.Quiet
 	if wait <= 0 {
 		// A search still running by then is stopped and answered with what it has,
@@ -863,6 +920,10 @@ func (s *Searcher) run(q, raw string, e *entry) {
 		s.fail(e, errNotConfigured)
 		return
 	}
+	if err := s.notConnected(); err != nil {
+		s.fail(e, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	started := time.Now()
@@ -870,13 +931,13 @@ func (s *Searcher) run(q, raw string, e *entry) {
 	// a file's path, so "artist title remix" misses the folder that is just "artist - title".
 	queries := Variants(raw)
 	// The search as asked comes first; the others run only if the budget has room.
-	if got := s.take(len(queries)); got == 0 {
+	slots := s.take(len(queries))
+	if len(slots) == 0 {
 		log.Printf("slsksource: search %q: not sent, the search budget is spent", q)
 		s.fail(e, ErrTooManySearches)
 		return
-	} else if got < len(queries) {
-		queries = queries[:got]
 	}
+	queries = queries[:len(slots)]
 	e.mu.Lock()
 	e.results = make([][]slskd.Response, len(queries))
 	e.errs = make([]error, len(queries))
@@ -887,9 +948,7 @@ func (s *Searcher) run(q, raw string, e *entry) {
 		go func(i int, text string) {
 			defer wg.Done()
 			res, err := d.Search(ctx, text, quiet, 100)
-			if errors.Is(err, slskd.ErrBusy) || errors.Is(err, slskd.ErrUnreachable) {
-				s.refund() // it never reached Soulseek
-			}
+			s.refundIfNotStarted(slots[i], err)
 			s.add(q, e, i, res, err)
 		}(i, text)
 	}
@@ -905,6 +964,7 @@ func (s *Searcher) run(q, raw string, e *entry) {
 	}
 	if failed == len(queries) {
 		e.err, e.finished = e.errs[0], true
+		e.results, e.errs = nil, nil
 		return
 	}
 	e.finished = true
@@ -913,6 +973,28 @@ func (s *Searcher) run(q, raw string, e *entry) {
 		n += len(r)
 	}
 	log.Printf("slsksource: search %q (%d searches side by side): %d answers, %d releases in %s", q, len(queries), n, len(e.releases), time.Since(started).Round(100*time.Millisecond))
+	// Only the releases are read from now on; the raw responses can go.
+	e.results, e.errs = nil, nil
+}
+
+// prune forgets the finished entries that are stale: a repeat would search
+// again anyway.
+func (s *Searcher) prune(fresh time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(fresh)
+}
+
+func (s *Searcher) pruneLocked(fresh time.Duration) {
+	now := s.now()
+	for k, old := range s.entries {
+		old.mu.Lock()
+		gone := old.finished && now.Sub(old.at) >= fresh
+		old.mu.Unlock()
+		if gone {
+			delete(s.entries, k)
+		}
+	}
 }
 
 func (s *Searcher) fail(e *entry, err error) {
