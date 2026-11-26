@@ -186,3 +186,26 @@ func TestA429OnPostIsRetriedAndStillNotStartedWhenItKeeps(t *testing.T) {
 		t.Errorf("1 try and 3 retries: %d", f.count(http.MethodPost))
 	}
 }
+
+func TestTransferIsTheNewestRecordOfTheFile(t *testing.T) {
+	body := `{"directories":[{"files":[
+		{"filename":"a.flac","state":"Queued, Remotely","requestedAt":"2026-11-26T05:59:10.5Z"},
+		{"filename":"a.flac","state":"Completed, Rejected","requestedAt":"2026-11-26T05:58:51.1234567Z"},
+		{"filename":"b.flac","state":"InProgress","requestedAt":"2026-11-26T06:30:00Z"}]}]}`
+	tr, ok, err := serverAnswering(t, 200, body).Transfer(context.Background(), "u", "a.flac")
+	if err != nil || !ok || tr.State != "Queued, Remotely" {
+		t.Errorf("got %+v %v %v", tr, ok, err)
+	}
+	// Without times, the later in the list, as before.
+	body = `{"directories":[{"files":[{"filename":"a.flac","state":"one"},{"filename":"a.flac","state":"two"}]}]}`
+	if tr, _, _ := serverAnswering(t, 200, body).Transfer(context.Background(), "u", "a.flac"); tr.State != "two" {
+		t.Errorf("got %+v", tr)
+	}
+}
+
+func TestA409OutsideTheSearchRoutesIsNotNotConnected(t *testing.T) {
+	err := serverAnswering(t, 409, "conflict").Download(context.Background(), "u", "a", 1)
+	if err == nil || errors.Is(err, ErrNotConnected) {
+		t.Errorf("got %v", err)
+	}
+}

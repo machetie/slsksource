@@ -194,7 +194,7 @@ func TestOldBytesAreServedButDoNotEndACoolDown(t *testing.T) {
 
 func TestBytesFromTheTransferInProgressDoCountAsSuccess(t *testing.T) {
 	s, d, clk, inc := liveServer(t, errors.New("failed to connect"))
-	s.FirstByte, s.OpenLimit, s.Stall = 5*time.Second, 5*time.Second, 300*time.Millisecond
+	s.FirstByte, s.OpenLimit, s.Stall = 5*time.Second, 5*time.Second, 2500*time.Millisecond
 	_ = s.Start(context.Background(), "peer", track)
 	clk.Advance(2 * time.Minute)
 	_ = s.Start(context.Background(), "peer", track)
@@ -205,6 +205,11 @@ func TestBytesFromTheTransferInProgressDoCountAsSuccess(t *testing.T) {
 	putStale(t, inc, 1000)
 	d.errs = nil
 	d.setTransfer("peer", slskd.Transfer{State: "InProgress", BytesTransferred: 1000, Size: track.Size})
+	// One look at a record proves nothing; the count rising between two does.
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		d.setTransfer("peer", slskd.Transfer{State: "InProgress", BytesTransferred: 2000, Size: track.Size})
+	}()
 	_, _ = get(t, s, "") // serves the 1000 bytes, then stalls
 	// The transfer was shown moving, so the count started over: this stall is the first failure.
 	if got := cooldown(s, clk); got != time.Minute {
@@ -293,19 +298,34 @@ func TestARequestCancelledDuringTheRescueSearchStartsNoCoolDownAndBlamesNobody(t
 	if _, ok := s.Cooling("peer", track); ok {
 		t.Error("cooling")
 	}
-	// peer really failed before the search; second's failure was cut short by the cancel.
+	// peer really failed before the search; second's failure was cut short by
+	// the cancel: it is not marked bad, but it was asked, so it stays tried.
 	if failures(s) != 0 || badUsers(s) != 1 {
 		t.Errorf("failures %d, bad users %d", failures(s), badUsers(s))
 	}
 	s.mu.Lock()
 	for _, p := range s.plays {
-		if _, bad := p.bad["second"]; bad || p.tried["second"] {
-			t.Error("the user whose failure was cut short by the cancel is blamed")
+		if _, bad := p.bad["second"]; bad {
+			t.Error("the user whose failure was cut short by the cancel is marked bad")
+		}
+		if !p.tried["second"] {
+			t.Error("a user who was asked in this pass must stay tried")
 		}
 	}
 	s.mu.Unlock()
 	if n := d.count(); n != 2 {
 		t.Errorf("downloads %d", n)
+	}
+	// The next requests ask nobody again: the pass ends and the file cools.
+	s.Rescue = nil
+	for i := 0; i < 3; i++ {
+		_ = s.Start(context.Background(), "peer", track)
+	}
+	if n := d.count(); n != 2 {
+		t.Errorf("a user was asked twice in one pass: %d downloads", n)
+	}
+	if _, ok := s.Cooling("peer", track); !ok {
+		t.Error("not cooling after the pass ended")
 	}
 }
 

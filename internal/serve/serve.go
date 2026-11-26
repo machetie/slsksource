@@ -60,6 +60,10 @@ type Server struct {
 	// with another enqueue request (0: 300 ms).
 	BusyWait time.Duration
 
+	// ReviveEvery is the least time between two looks at slskd's records for
+	// one cooling file (0: 2 s).
+	ReviveEvery time.Duration
+
 	// now is the clock (nil: time.Now); tests move it.
 	now func() time.Time
 
@@ -117,6 +121,15 @@ type play struct {
 	failures   int
 	// lastUsed is when a request last touched this entry.
 	lastUsed time.Time
+
+	// asking is set while slskd is being asked for sources[idx]: until it has
+	// answered, its transfer records are an earlier attempt's and say nothing.
+	asking bool
+	// why is the latest failure of a source in this pass.
+	why string
+	// revivedAt is when slskd's records were last read to see whether a
+	// cooling file is arriving after all (wall clock; see reviveEvery).
+	revivedAt time.Time
 }
 
 const (
@@ -129,6 +142,15 @@ const (
 	pruneEvery = time.Minute
 
 	busyTries = 4
+
+	// endedPrefix opens the failure text of a transfer slskd ended; the
+	// transfer's state follows it.
+	endedPrefix = "slskd ended the transfer: "
+	// noBase is baseSize while the source in use has not been asked yet: no
+	// size of its partial file counts as growth.
+	noBase = int64(math.MaxInt64)
+	// reviveWithin bounds one look at slskd's records for a cooling file.
+	reviveWithin = 1500 * time.Millisecond
 )
 
 // CoolingError is the answer to a request for a file whose uploaders all
@@ -140,8 +162,8 @@ func (e *CoolingError) Error() string { return e.Reason }
 // coolDuration is how long the file rests after its failures-th failure in a
 // row; an uploader that refused outright rests for the most.
 func coolDuration(failures int, why string) time.Duration {
-	l := strings.ToLower(why)
-	if strings.Contains(l, "rejected") || strings.Contains(l, "not shared") {
+	// Only slskd's own verdict counts: a file name may hold any word.
+	if state, ok := strings.CutPrefix(why, endedPrefix); ok && strings.Contains(state, "Rejected") {
 		return coolMax
 	}
 	d := coolBase
@@ -181,9 +203,9 @@ func (p *play) choose(now time.Time) bool {
 // exhaust ends a pass in which no source delivered: the file cools down for
 // longer each time. The caller holds mu.
 func (s *Server) exhaust(p *play, why string) time.Duration {
-	p.failed, p.started = why, time.Time{}
+	p.failed, p.started, p.baseSize = why, time.Time{}, noBase
 	p.failures++
-	p.tried = nil
+	p.tried, p.why = nil, ""
 	d := coolDuration(p.failures, why)
 	p.coolUntil, p.coolReason = s.clock().Add(d), why
 	return d
@@ -385,9 +407,20 @@ func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
 	return reason, true
 }
 
-// alive is a transfer slskd reports as moving bytes (or done with them).
-func alive(tr slskd.Transfer) bool {
-	return tr.BytesTransferred > 0 && (strings.Contains(tr.State, "InProgress") || tr.Succeeded())
+// inProgress is a transfer slskd reports as under way with bytes moved. A
+// record alone proves little (it can be stuck, or an old one): callers look
+// for the byte count rising between two looks.
+func inProgress(tr slskd.Transfer) bool {
+	return tr.BytesTransferred > 0 && strings.Contains(tr.State, "InProgress")
+}
+
+// reviveEvery is the least time between two looks at slskd's records for one
+// cooling file, however many requests ask.
+func (s *Server) reviveEvery() time.Duration {
+	if s.ReviveEvery > 0 {
+		return s.ReviveEvery
+	}
+	return 2 * time.Second
 }
 
 // revive ends the cool-down of a file whose download is in fact flowing: a
@@ -397,19 +430,31 @@ func alive(tr slskd.Transfer) bool {
 // not asked to download anything.
 func (s *Server) revive(ctx context.Context, user string, f library.File) bool {
 	s.mu.Lock()
-	sources := append([]Source(nil), s.state(user, f).sources...)
+	p := s.state(user, f)
+	if time.Since(p.revivedAt) < s.reviveEvery() {
+		s.mu.Unlock()
+		return false // looked a moment ago: one look serves every request
+	}
+	p.revivedAt = time.Now()
+	sources := append([]Source(nil), p.sources...)
 	s.mu.Unlock()
+	// One short deadline for all the sources: Ether gives an open 3 s.
+	ctx, cancel := context.WithTimeout(ctx, reviveWithin)
+	defer cancel()
 	for _, src := range sources {
-		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote)
-		cancel()
+		if ctx.Err() != nil {
+			break
+		}
+		tr, ok, err := s.Daemon().Transfer(ctx, src.User, src.File.Remote)
 		if err != nil || !ok {
 			continue
 		}
 		s.mu.Lock()
 		p := s.state(user, f)
 		prev, seen := p.seen[src.User]
-		moving := alive(tr) && (!seen || tr.BytesTransferred > prev)
+		// Two looks with the count risen: a record seen for the first time
+		// may be a stuck one.
+		moving := inProgress(tr) && seen && tr.BytesTransferred > prev
 		if p.seen == nil {
 			p.seen = map[string]int64{}
 		}
@@ -421,7 +466,7 @@ func (s *Server) revive(ctx context.Context, user string, f library.File) bool {
 				}
 			}
 			p.coolUntil, p.coolReason, p.failed = time.Time{}, "", ""
-			p.started, p.baseSize, p.tried = s.clock(), -1, nil
+			p.started, p.baseSize, p.tried, p.why, p.asking = s.clock(), -1, nil, "", false
 			log.Printf("slsksource: %s from %s is arriving after all (%d bytes); cool-down ended", path.Base(f.Path), src.User, tr.BytesTransferred)
 			s.mu.Unlock()
 			return true
@@ -447,18 +492,15 @@ func (s *Server) succeeded(user string, f library.File) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
-	p.failures, p.coolUntil, p.coolReason, p.tried = 0, time.Time{}, "", nil
+	p.failures, p.coolUntil, p.coolReason, p.tried, p.why = 0, time.Time{}, "", nil, ""
 }
 
-// grew is whether the partial file is bigger than it was when the current
-// attempt began, so its bytes are this attempt's.
-func (s *Server) grew(user string, f library.File, partialPath string) bool {
+// grew is whether a partial file is bigger than base, its size when the
+// attempt began: only then are its bytes this attempt's.
+func grew(partialPath string, base int64) bool {
 	if partialPath == "" {
 		return false
 	}
-	s.mu.Lock()
-	base := s.state(user, f).baseSize
-	s.mu.Unlock()
 	st, err := os.Stat(partialPath)
 	return err == nil && st.Size() > 0 && st.Size() > base
 }
@@ -487,12 +529,15 @@ func (s *Server) download(ctx context.Context, src Source) error {
 	return err
 }
 
-// current is the source in use for a requested file.
-func (s *Server) current(user string, f library.File) Source {
+// attempt is the source in use for a requested file, whether slskd is still
+// being asked for it, and the size its partial file had when it was asked
+// (-1: none). The three are read together: another request may move the play
+// to the next source at any moment.
+func (s *Server) attempt(user string, f library.File) (src Source, asking bool, base int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
-	return p.sources[p.idx]
+	return p.sources[p.idx], p.asking, p.baseSize
 }
 
 // finished is any source's finished download of the file.
@@ -520,6 +565,9 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 	// Every pass either returns or moves to a user not tried yet, so the
 	// loop ends; the bound is a safeguard.
 	for tries := 0; tries < 16; tries++ {
+		if err := ctx.Err(); err != nil {
+			return err // nobody is asked for a listener who has left
+		}
 		s.mu.Lock()
 		p := s.state(user, f)
 		now := s.clock()
@@ -536,35 +584,49 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			return nil
 		}
 		if !p.choose(now) { // every source failed in this pass already
-			why := "no source accepted the download"
-			s.exhaust(p, why)
+			why := p.why
+			if why == "" {
+				why = "no source accepted the download"
+			}
+			d := s.exhaust(p, why)
+			log.Printf("slsksource: %s: %s; no other user has this file; not asking again for %s", path.Base(f.Path), why, d)
 			s.mu.Unlock()
 			return errors.New(why)
 		}
 		src := p.sources[p.idx]
-		p.started, p.failed = now, ""
+		p.started, p.failed, p.asking = now, "", true
 		p.baseSize = s.partialSize(src)
 		s.mu.Unlock()
 		err := s.download(ctx, src)
+		s.mu.Lock()
+		p = s.state(user, f)
+		mine := p.sources[p.idx] == src
+		if mine {
+			p.asking = false
+		}
 		if err == nil {
+			s.mu.Unlock()
 			log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, src.File.Size)
 			return nil
 		}
 		if ctx.Err() != nil {
-			// The listener went away: that says nothing about this user.
-			s.mu.Lock()
-			s.state(user, f).started = time.Time{}
+			// The listener went away while slskd was being asked. That says
+			// nothing about this user, but slskd may have taken the request:
+			// the attempt stands, and whoever asks next waits on it and judges
+			// it by slskd's record instead of asking the user a second time.
 			s.mu.Unlock()
 			return ctx.Err()
 		}
 		if errors.Is(err, slskd.ErrBusy) || errors.Is(err, slskd.ErrUnreachable) || errors.Is(err, slskd.ErrNotConnected) {
 			// slskd's own state, nothing the user did: nobody is marked bad
 			// and nothing cools down.
-			s.mu.Lock()
-			s.state(user, f).started = time.Time{}
+			if mine {
+				p.started = time.Time{}
+			}
 			s.mu.Unlock()
 			return err
 		}
+		s.mu.Unlock()
 		why := "slskd refused the transfer (" + err.Error() + ")"
 		if !s.next(ctx, user, f, src, why) {
 			if ctx.Err() != nil {
@@ -590,7 +652,6 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		marked  bool
 		prevBad time.Time
 		hadBad  bool
-		hadTry  bool
 	)
 	// cancelled takes back the marks made against from: the listener leaving
 	// says nothing about the user. The caller holds mu.
@@ -603,9 +664,8 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		} else {
 			delete(p.bad, from.User)
 		}
-		if !hadTry {
-			delete(p.tried, from.User)
-		}
+		// from stays tried: it was asked in this pass, whoever was listening,
+		// and is not asked again before the pass ends.
 		p.started = time.Time{}
 	}
 	for {
@@ -629,12 +689,12 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		if !marked {
 			marked = true
 			prevBad, hadBad = p.bad[from.User]
-			hadTry = p.tried[from.User]
 		}
 		p.bad[from.User] = now
 		p.tried[from.User] = true
+		p.why, p.asking = why, false
 		if p.choose(now) {
-			p.started = time.Time{}
+			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 			s.mu.Unlock()
 			return true
@@ -691,7 +751,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 				log.Printf("slsksource: %s: rescue search found %d other users with it", name, len(added))
 			}
 			if len(added) > 0 && p.sources[p.idx] == from && p.choose(s.clock()) {
-				p.started = time.Time{}
+				p.started, p.baseSize = time.Time{}, noBase
 				log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 				s.mu.Unlock()
 				return true
@@ -701,21 +761,6 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		log.Printf("slsksource: %s from %s: %s; no other user has this file; not asking again for %s", name, from.User, why, d)
 		s.mu.Unlock()
 		return false
-	}
-}
-
-// markBad notes that from delivered nothing, so the next attempt starts with
-// someone else.
-func (s *Server) markBad(user string, f library.File, from Source) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p := s.state(user, f)
-	if p.bad == nil {
-		p.bad = map[string]time.Time{}
-	}
-	p.bad[from.User] = s.clock()
-	if p.sources[p.idx] == from {
-		p.started = time.Time{}
 	}
 }
 
@@ -825,7 +870,7 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 	err := s.Start(sctx, user, f)
 	stop()
 	if err != nil {
-		http.Error(w, "the download could not be started", http.StatusBadGateway)
+		http.Error(w, "the download could not be started: "+err.Error(), http.StatusBadGateway)
 		var cool *CoolingError
 		if !errors.As(err, &cool) { // the cool-down was logged when it began
 			log.Printf("slsksource: play: start: %v", err)
@@ -896,16 +941,19 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 	begin := time.Now()
 	lastProgress := begin
 	lastCheck := time.Time{}
+	// The bytes slskd last reported for sawFrom's transfer, as this reader saw
+	// them: the count rising between two looks is this attempt delivering.
+	sawFrom, sawBytes := "", int64(-1)
 	for pos <= end {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		src := s.current(user, f)
+		src, asking, base := s.attempt(user, f)
 		p, complete := s.finished(user, f)
 		if !complete {
 			p, _ = s.partial(src.User, src.File)
 		}
-		if !counted && (complete || s.grew(user, f, p)) {
+		if !counted && (complete || !asking && grew(p, base)) {
 			counted = true
 			s.succeeded(user, f)
 		}
@@ -934,9 +982,22 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if why := s.failure(user, f); why != "" {
 			return errors.New(why) // no source is left; nothing to wait for
 		}
+		if asking {
+			// slskd has not answered for this source yet: its records are an
+			// earlier attempt's, and nothing can have arrived. Wait for it.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(s.poll()):
+			}
+			continue
+		}
 		if pos == start && time.Since(begin) > s.openLimit() {
-			s.markBad(user, f, src)
-			return fmt.Errorf("no source delivered a byte in %s", s.openLimit())
+			// The source counts as tried, like any other failure: it is not
+			// asked again in this pass, and the file cools when none is left.
+			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
+			s.next(ctx, user, f, src, why)
+			return errors.New(why)
 		}
 		if time.Since(lastProgress) > s.stall() {
 			s.next(ctx, user, f, src, "stalled")
@@ -953,10 +1014,13 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if err == nil && ok {
 				s.note(user, f, src.User, tr.BytesTransferred)
 				if tr.Done() && !tr.Succeeded() {
-					why = "slskd ended the transfer: " + tr.State
-				} else if !counted && alive(tr) {
-					counted = true
-					s.succeeded(user, f)
+					why = endedPrefix + tr.State
+				} else if inProgress(tr) {
+					if !counted && sawFrom == src.User && sawBytes >= 0 && tr.BytesTransferred > sawBytes {
+						counted = true
+						s.succeeded(user, f)
+					}
+					sawFrom, sawBytes = src.User, tr.BytesTransferred
 				}
 			}
 		}

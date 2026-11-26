@@ -80,6 +80,7 @@ func scriptedServer(t *testing.T, errs ...error) (*Server, *scripted, *fakeClock
 	clk := newClock()
 	s.now = clk.Now
 	s.BusyWait = time.Millisecond
+	s.ReviveEvery = time.Nanosecond
 	return s, sd, clk, down, inc
 }
 
@@ -180,14 +181,15 @@ func TestTheCoolDownDoublesFromOneMinuteToATenMinuteCapAndExpiryAllowsOneAttempt
 }
 
 func TestARejectedUploaderCoolsForTenMinutesFromTheFirstTime(t *testing.T) {
-	s, _, clk, _, _ := scriptedServer(t, errors.New("slskd answered 500: Transfer rejected: File not shared."))
+	// Only slskd's verdict on the transfer counts: an error text may quote a
+	// file name holding any word.
+	s, _, clk, _, _ := scriptedServer(t, errors.New(`slskd enqueued nothing from peer: {"filename":"Rejected - Not Shared.flac"}`))
 	if err := s.Start(context.Background(), "peer", track); err == nil {
 		t.Fatal("no error")
 	}
-	if got := cooldown(s, clk); got != 10*time.Minute {
-		t.Errorf("cool-down %s", got)
+	if got := cooldown(s, clk); got != time.Minute {
+		t.Errorf("cool-down %s for a refusal to enqueue", got)
 	}
-	// "Rejected" by the transfer state too.
 	s2, d2, clk2, _, _ := scriptedServer(t)
 	d2.states = map[string]string{"peer": "Completed, Rejected"}
 	_, _ = get(t, s2, "")

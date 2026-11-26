@@ -100,6 +100,20 @@ type Transfer struct {
 	Size             int64  `json:"size"`
 	State            string `json:"state"`
 	BytesTransferred int64  `json:"bytesTransferred"`
+	RequestedAt      string `json:"requestedAt"`
+	EnqueuedAt       string `json:"enqueuedAt"`
+}
+
+// asked is when the transfer was requested, zero when slskd does not say.
+func (t Transfer) asked() time.Time {
+	for _, v := range []string{t.RequestedAt, t.EnqueuedAt} {
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.9999999"} {
+			if at, err := time.Parse(layout, v); err == nil {
+				return at
+			}
+		}
+	}
+	return time.Time{}
 }
 
 func (t Transfer) Done() bool      { return strings.Contains(t.State, "Completed") }
@@ -131,7 +145,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return fmt.Errorf("slskd answered 429 to %s %s: %w", method, path, ErrBusy)
 	}
-	if resp.StatusCode == http.StatusConflict {
+	// Only the search routes answer 409 for "not logged in"; elsewhere a 409
+	// is an ordinary refusal.
+	if resp.StatusCode == http.StatusConflict && strings.HasPrefix(path, "/searches") {
 		return fmt.Errorf("slskd answered 409 to %s %s%s: %w", method, path, said(raw), ErrNotConnected)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -296,7 +312,10 @@ func (c *Client) Transfer(ctx context.Context, user, filename string) (Transfer,
 	ok := false
 	for _, d := range out.Directories {
 		for _, f := range d.Files {
-			if f.Filename == filename {
+			// slskd keeps a record per request, in no promised order: the
+			// newest one is the transfer in hand (the later in the list when
+			// the times do not tell).
+			if f.Filename == filename && (!ok || !f.asked().Before(found.asked())) {
 				found, ok = f, true
 			}
 		}
