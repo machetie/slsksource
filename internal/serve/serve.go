@@ -307,6 +307,13 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, src.File.Size)
 			return nil
 		}
+		if ctx.Err() != nil {
+			// The listener went away: that says nothing about this user.
+			s.mu.Lock()
+			s.state(user, f).started = time.Time{}
+			s.mu.Unlock()
+			return ctx.Err()
+		}
 		why := "slskd refused the transfer (" + err.Error() + ")"
 		if !s.next(ctx, user, f, src, why) {
 			return errors.New(why)
@@ -376,6 +383,8 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			switch {
 			case err != nil:
 				log.Printf("slsksource: %s: rescue search did not run: %v", name, err)
+				// Nothing was learned: allow another try in half a minute, not in ten.
+				p.rescuedAt = time.Now().Add(30*time.Second - rescueEvery)
 			case len(added) == 0:
 				log.Printf("slsksource: %s: rescue search found no other user with it", name)
 			default:
@@ -478,7 +487,10 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 		http.ServeFile(w, r, p)
 		return
 	}
-	if err := s.Start(r.Context(), user, f); err != nil {
+	sctx, stop := context.WithTimeout(r.Context(), s.openLimit())
+	err := s.Start(sctx, user, f)
+	stop()
+	if err != nil {
 		http.Error(w, "the download could not be started", http.StatusBadGateway)
 		log.Printf("slsksource: play: start: %v", err)
 		return
@@ -502,7 +514,7 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 		return
 	}
 	wrote := false
-	err := s.copyGrowing(r.Context(), user, f, start, end, func(b []byte) error {
+	err = s.copyGrowing(r.Context(), user, f, start, end, func(b []byte) error {
 		if !wrote {
 			w.WriteHeader(status)
 			wrote = true
