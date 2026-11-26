@@ -23,6 +23,26 @@ var ErrBusy = errors.New("slskd is busy")
 // ErrUnreachable is slskd not answering at all: nothing reached Soulseek.
 var ErrUnreachable = errors.New("slskd is not answering")
 
+// ErrNotConnected is slskd refusing a request because it is not connected and
+// logged in to the Soulseek server (HTTP 409): nothing reached Soulseek.
+var ErrNotConnected = errors.New("slskd is not connected to Soulseek")
+
+// ErrNotEnqueued is slskd accepting a download request yet enqueueing no file
+// from it: no transfer exists and none will start.
+var ErrNotEnqueued = errors.New("slskd enqueued nothing")
+
+// said is the start of an error body, on one line, for an error message.
+func said(raw []byte) string {
+	t := strings.Join(strings.Fields(strings.Trim(string(raw), "\" \t\r\n")), " ")
+	if len(t) > 160 {
+		t = t[:160]
+	}
+	if t == "" {
+		return ""
+	}
+	return ": " + t
+}
+
 type Client struct {
 	Base string
 	Key  string
@@ -98,8 +118,11 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return fmt.Errorf("slskd answered 429 to %s %s: %w", method, path, ErrBusy)
 	}
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("slskd answered 409 to %s %s%s: %w", method, path, said(raw), ErrNotConnected)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("slskd answered %d to %s %s", resp.StatusCode, method, path)
+		return fmt.Errorf("slskd answered %d to %s %s%s", resp.StatusCode, method, path, said(raw))
 	}
 	if out == nil || len(raw) == 0 {
 		return nil
@@ -192,8 +215,31 @@ func (c *Client) responses(id string) ([]Response, error) {
 }
 
 // Download asks slskd to fetch one file from a user.
+//
+// slskd answers 201 with what it enqueued and what it could not; a request it
+// accepted without enqueueing the file is ErrNotEnqueued, since no transfer
+// will ever appear for it.
 func (c *Client) Download(ctx context.Context, user, filename string, size int64) error {
-	return c.do(ctx, http.MethodPost, "/transfers/downloads/"+url.PathEscape(user), []map[string]any{{"filename": filename, "size": size}}, nil)
+	var out struct {
+		Enqueued []json.RawMessage `json:"enqueued"`
+		Failed   []json.RawMessage `json:"failed"`
+	}
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodPost, "/transfers/downloads/"+url.PathEscape(user), []map[string]any{{"filename": filename, "size": size}}, &raw); err != nil {
+		return err
+	}
+	// An older slskd answers with no body, or one of another shape: trust it.
+	if len(raw) == 0 || json.Unmarshal(raw, &out) != nil || (out.Enqueued == nil && out.Failed == nil) {
+		return nil
+	}
+	if len(out.Enqueued) == 0 {
+		var why []byte
+		for _, f := range out.Failed {
+			why = append(append(why, f...), ' ')
+		}
+		return fmt.Errorf("%w from %s%s", ErrNotEnqueued, user, said(why))
+	}
+	return nil
 }
 
 // Transfer is the newest download of filename from user; ok is false when
