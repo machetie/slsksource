@@ -29,7 +29,18 @@ func (d *scripted) Download(ctx context.Context, user, filename string, size int
 	i := d.downloads
 	d.downloads++
 	d.asked = append(d.asked, user)
+	cb := d.onStart
 	d.mu.Unlock()
+	if err := d.answer(i); err != nil {
+		return err
+	}
+	if cb != nil {
+		go cb() // slskd starts writing the file
+	}
+	return nil
+}
+
+func (d *scripted) answer(i int) error {
 	if len(d.errs) == 0 {
 		return nil
 	}
@@ -197,8 +208,11 @@ func TestBytesArrivingResetTheFailureCount(t *testing.T) {
 	clk.Advance(3 * time.Minute)
 	d.errs = nil
 	dir := filepath.Join(inc, "peer", "music", "Metallica")
-	_ = os.MkdirAll(dir, 0o755)
-	_ = os.WriteFile(filepath.Join(dir, `03 Bitch (_Rough Mix_).flac`), content(), 0o644)
+	// The bytes arrive after the attempt began; old ones would not count.
+	d.onStart = func() {
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.WriteFile(filepath.Join(dir, `03 Bitch (_Rough Mix_).flac`), content(), 0o644)
+	}
 	if resp, body := get(t, s, "bytes=0-99"); resp.StatusCode != http.StatusPartialContent || len(body) != 100 {
 		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(body))
 	}

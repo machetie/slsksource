@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func serverAnswering(t *testing.T, code int, body string) *Client {
@@ -60,6 +61,19 @@ func TestErrorsCarryTheReasonAndTheKind(t *testing.T) {
 	long := serverAnswering(t, 500, strings.Repeat("x", 5000)).Download(context.Background(), "u", "a", 1)
 	if len(long.Error()) > 300 {
 		t.Errorf("error text is %d bytes", len(long.Error()))
+	}
+}
+
+func TestAnErrorBodyIsCutOnACharacterBoundary(t *testing.T) {
+	for _, pad := range []string{"", "x"} { // shifts the cut across a character's bytes
+		body := pad + strings.Repeat("é", 200) + strings.Repeat("日", 100)
+		err := serverAnswering(t, 500, body).Download(context.Background(), "u", "a", 1)
+		if !utf8.ValidString(err.Error()) {
+			t.Errorf("pad %q: invalid UTF-8 in %q", pad, err.Error())
+		}
+		if !strings.Contains(err.Error(), "é") || len(said([]byte(body))) > 164 {
+			t.Errorf("pad %q: %q", pad, err.Error())
+		}
 	}
 }
 
