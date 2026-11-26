@@ -556,11 +556,13 @@ func (s *Server) download(ctx context.Context, src Source) error {
 //
 // none is true when slskd has not been asked for the source at all: nothing
 // is under way, so there is nothing to wait for and nobody to blame.
-func (s *Server) attempt(user string, f library.File) (src Source, asking, none bool, base int64) {
+// unsure is true for an attempt whose request was cut short: only slskd's
+// record, read by Start, settles it.
+func (s *Server) attempt(user string, f library.File) (src Source, asking, none, unsure bool, base int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
-	return p.sources[p.idx], p.asking, p.started.IsZero() && !p.asking, p.baseSize
+	return p.sources[p.idx], p.asking, p.started.IsZero() && !p.asking, p.unsure, p.baseSize
 }
 
 // timedOut is a request that ended by time rather than by an answer.
@@ -667,10 +669,8 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			case alive:
 				// slskd has it queued or moving: asking again would only
 				// send the user a second request for the same file.
-				p.unsure = false
-				if old {
-					p.started = now
-				}
+				// Confirmed (or still alive): its waits count from now.
+				p.unsure, p.started = false, s.clock()
 				s.mu.Unlock()
 				return nil
 			case !known:
@@ -695,6 +695,17 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			}
 		}
 		if !p.choose(now) { // every source failed in this pass already
+			if ch := p.rescuing; ch != nil {
+				// Another request is searching for more users: the pass is
+				// not over until it has answered.
+				s.mu.Unlock()
+				select {
+				case <-ch:
+					continue
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
 			why := p.why
 			if why == "" {
 				why = "no source accepted the download"
@@ -783,8 +794,11 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 	// cancelled takes back the marks made against from: the listener leaving
 	// says nothing about the user. The caller holds mu.
 	cancelled := func(p *play) {
-		if !marked || p.sources[p.idx] != from {
-			return // nothing to take back, or the play has moved on to another user
+		if !marked || p.sources[p.idx] != from || p.rescuing != nil {
+			// Nothing to take back; or the play has moved on to another user;
+			// or another request's rescue search is still running for this
+			// very failure, and its outcome decides what the marks become.
+			return
 		}
 		if hadBad {
 			p.bad[from.User] = prevBad
@@ -860,6 +874,10 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 				}
 			}
 			p.sources = append(p.sources, added...)
+			if p.failed != "" || p.sources[p.idx] != from {
+				s.mu.Unlock()
+				return p.failed == "" // counted already, or moved on, meanwhile
+			}
 			if ctx.Err() != nil {
 				// The request was cancelled while searching: no cool-down, nobody blamed.
 				p.rescuedAt = s.clock().Add(30*time.Second - rescueEvery)
@@ -1075,7 +1093,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		src, asking, none, base := s.attempt(user, f)
+		src, asking, none, unsure, base := s.attempt(user, f)
 		p, complete := s.finished(user, f)
 		if !complete {
 			p, _ = s.partial(src.User, src.File)
@@ -1132,6 +1150,31 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			}
 			if pos == start && time.Since(begin) > s.openLimit() {
 				return fmt.Errorf("no download could be started in %s", s.openLimit())
+			}
+			select { // never spin, whatever moves the play meanwhile
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(s.poll()):
+			}
+			continue
+		}
+		if unsure {
+			// slskd never answered for this attempt, so neither its records
+			// nor the clock may fail the user from here. Start settles it,
+			// from slskd's record, once it is due; until then, wait.
+			if time.Since(lastCheck) > time.Second {
+				lastCheck = time.Now()
+				if err := s.Start(ctx, user, f); err != nil {
+					return err
+				}
+			}
+			if time.Since(begin) > s.openLimit() && time.Since(lastProgress) > s.openLimit() {
+				return fmt.Errorf("slskd has not confirmed the download in %s", s.openLimit())
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(s.poll()):
 			}
 			continue
 		}
