@@ -151,6 +151,11 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return fmt.Errorf("slskd answered 409 to %s %s%s: %w", method, path, said(raw), ErrNotConnected)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		// Outside the search routes slskd reports "not logged in" as a 500
+		// carrying the Soulseek client's own words.
+		if strings.Contains(string(raw), "must be connected and logged in") {
+			return fmt.Errorf("slskd answered %d to %s %s%s: %w", resp.StatusCode, method, path, said(raw), ErrNotConnected)
+		}
 		return fmt.Errorf("slskd answered %d to %s %s%s", resp.StatusCode, method, path, said(raw))
 	}
 	if out == nil || len(raw) == 0 {

@@ -24,67 +24,68 @@ import (
 
 // ---- independent model (review-d) ----
 
-type zgmode string
+type zhmode string
 
 const (
-	gmDeliver  zgmode = "deliver"
-	gmRefuse   zgmode = "refuse"
-	gmNotEnq   zgmode = "notenq"
-	gmSilent   zgmode = "silent" // accepts, no record change
-	gmRejected zgmode = "rejected"
-	gmErrored  zgmode = "errored"
-	gmTimedOut zgmode = "timedout"
-	gmQueued   zgmode = "queued"
-	gmStuck    zgmode = "stuck"
-	gmHalf     zgmode = "half"
-	gmHalfErr  zgmode = "halferr"
-	gmUnreach  zgmode = "unreach"
+	hmDeliver  zhmode = "deliver"
+	hmRefuse   zhmode = "refuse"
+	hmNotEnq   zhmode = "notenq"
+	hmSilent   zhmode = "silent" // accepts, no record change
+	hmRejected zhmode = "rejected"
+	hmErrored  zhmode = "errored"
+	hmTimedOut zhmode = "timedout"
+	hmQueued   zhmode = "queued"
+	hmStuck    zhmode = "stuck"
+	hmHalf     zhmode = "half"
+	hmHalfErr  zhmode = "halferr"
+	hmUnreach  zhmode = "unreach"
+	hmLate     zhmode = "late" // accepted, record Queued, starts writing 250-700 ms later (after being judged failed)
 )
 
-type zgrec struct {
+type zhrec struct {
 	state string
 	bytes int64
 	at    time.Time
 }
 
-type zguser struct {
+type zhuser struct {
 	name   string
-	script []zgmode
+	script []zhmode
 	n      int
-	rec    *zgrec
+	rec    *zhrec
 	slowDL time.Duration
 }
 
-type zgdl struct {
+type zhdl struct {
 	user   string
 	at     time.Time
 	real   time.Time
 	key    string
 	cool   bool
 	failed bool // slskd's own failure: not counted
-	mode   zgmode
+	mode   zhmode
 	seq    int
 	deliv  int64
 	fail   int
 }
 
-type zgobs struct {
+type zhobs struct {
 	fail, ndl int
 	deliv     int64
 	what      string
 }
 
-type zgfake struct {
+type zhfake struct {
 	mu             sync.Mutex
 	t              *testing.T
 	s              *Server
 	clk            *zclock
 	inc            string
 	down           string
-	users          map[string]*zguser
+	users          map[string]*zhuser
 	size           int64
 	data           []byte
-	dls            []*zgdl
+	dls            []*zhdl
 	wg             sync.WaitGroup
 	done           chan struct{}
 	deliv          atomic.Int64
@@ -95,30 +96,30 @@ type zgfake struct {
 	slowTr         time.Duration
 	pkey           string
 	cancelHalfRecv bool
-	obs            []zgobs
+	obs            []zhobs
 	live           bool
 	trErr          bool
 }
 
-func (f *zgfake) tr(format string, a ...any) {
+func (f *zhfake) tr(format string, a ...any) {
 	f.mu.Lock()
 	f.trace = append(f.trace, fmt.Sprintf("%s [%s] %s", time.Now().Format("05.000"), f.clk.now().Sub(zbase).Round(time.Millisecond), fmt.Sprintf(format, a...)))
 	f.mu.Unlock()
 }
 
-func (f *zgfake) violate(format string, a ...any) {
+func (f *zhfake) violate(format string, a ...any) {
 	f.mu.Lock()
 	f.viol = append(f.viol, fmt.Sprintf("[%s] %s", f.clk.now().Sub(zbase).Round(time.Millisecond), fmt.Sprintf(format, a...)))
 	f.mu.Unlock()
 }
 
-func (f *zgfake) partialPath(user string) string {
+func (f *zhfake) partialPath(user string) string {
 	return filepath.Join(f.inc, user, "Album", "01 Song.flac")
 }
-func (f *zgfake) finalPath() string { return filepath.Join(f.down, "Album", "01 Song.flac") }
+func (f *zhfake) finalPath() string { return filepath.Join(f.down, "Album", "01 Song.flac") }
 
-func (f *zgfake) Download(ctx context.Context, user, filename string, size int64) error {
-	d := &zgdl{user: user, at: f.clk.now(), real: time.Now()}
+func (f *zhfake) Download(ctx context.Context, user, filename string, size int64) error {
+	d := &zhdl{user: user, at: f.clk.now(), real: time.Now()}
 	// state of the play at the call
 	f.s.mu.Lock()
 	if p := f.s.plays[f.pkey]; p != nil {
@@ -130,7 +131,7 @@ func (f *zgfake) Download(ctx context.Context, user, filename string, size int64
 	f.mu.Lock()
 	d.seq = len(f.dls)
 	f.dls = append(f.dls, d)
-	f.obs = append(f.obs, zgobs{d.fail, len(f.dls), d.deliv, "Download to " + user})
+	f.obs = append(f.obs, zhobs{d.fail, len(f.dls), d.deliv, "Download to " + user})
 	f.mu.Unlock()
 	f.s.mu.Unlock()
 	f.mu.Lock()
@@ -147,8 +148,8 @@ func (f *zgfake) Download(ctx context.Context, user, filename string, size int64
 	}
 	mode := u.script[u.n%len(u.script)]
 	u.n++
-	if f.live && mode == gmUnreach && u.n > 2 {
-		mode = gmRefuse
+	if f.live && mode == hmUnreach && u.n > 2 {
+		mode = hmRefuse
 	}
 	d.mode = mode
 	slow := u.slowDL
@@ -172,39 +173,39 @@ func (f *zgfake) Download(ctx context.Context, user, filename string, size int64
 		return ctx.Err()
 	}
 	switch mode {
-	case gmRefuse:
+	case hmRefuse:
 		return errors.New("slskd answered 500: refused")
-	case gmNotEnq:
+	case hmNotEnq:
 		return fmt.Errorf("%w from %s", slskd.ErrNotEnqueued, user)
-	case gmUnreach:
+	case hmUnreach:
 		d.failed = true
 		return fmt.Errorf("%w: down", slskd.ErrUnreachable)
 	}
 	now := f.clk.now()
 	f.mu.Lock()
 	switch mode {
-	case gmSilent:
-	case gmRejected:
-		u.rec = &zgrec{"Completed, Rejected", 0, now}
-	case gmErrored:
-		u.rec = &zgrec{"Completed, Errored", 0, now}
-	case gmTimedOut:
-		u.rec = &zgrec{"Completed, TimedOut", 0, now}
-	case gmQueued:
-		u.rec = &zgrec{"Queued, Remotely", 0, now}
-	case gmStuck:
-		u.rec = &zgrec{"InProgress", 4096, now}
-	case gmDeliver, gmHalf, gmHalfErr:
-		u.rec = &zgrec{"Queued, Locally", 0, now}
+	case hmSilent:
+	case hmRejected:
+		u.rec = &zhrec{"Completed, Rejected", 0, now}
+	case hmErrored:
+		u.rec = &zhrec{"Completed, Errored", 0, now}
+	case hmTimedOut:
+		u.rec = &zhrec{"Completed, TimedOut", 0, now}
+	case hmQueued:
+		u.rec = &zhrec{"Queued, Remotely", 0, now}
+	case hmStuck:
+		u.rec = &zhrec{"InProgress", 4096, now}
+	case hmDeliver, hmHalf, hmHalfErr, hmLate:
+		u.rec = &zhrec{"Queued, Locally", 0, now}
 	}
 	rec := u.rec
 	f.mu.Unlock()
-	if mode == gmDeliver || mode == gmHalf || mode == gmHalfErr {
+	if mode == hmDeliver || mode == hmHalf || mode == hmHalfErr || mode == hmLate {
 		f.wg.Add(1)
 		f.active.Add(1)
 		go f.write(u, rec, mode)
 	}
-	if mode != gmSilent || true {
+	if mode != hmSilent || true {
 		switch rand.Intn(12) {
 		case 0: // slskd received it; the caller's context ends first
 			f.tr("Download to %s received, then cut by context", user)
@@ -226,7 +227,7 @@ func (f *zgfake) Download(ctx context.Context, user, filename string, size int64
 }
 
 // write delivers gradually into the incomplete folder, then moves to downloads.
-func (f *zgfake) write(u *zguser, rec *zgrec, mode zgmode) {
+func (f *zhfake) write(u *zhuser, rec *zhrec, mode zhmode) {
 	defer f.wg.Done()
 	defer f.active.Add(-1)
 	pp := f.partialPath(u.name)
@@ -238,7 +239,12 @@ func (f *zgfake) write(u *zguser, rec *zgrec, mode zgmode) {
 			return true
 		}
 	}
-	if !sleep(time.Duration(5+rand.Intn(15)) * time.Millisecond) {
+	first := time.Duration(5+rand.Intn(15)) * time.Millisecond
+	if mode == hmLate {
+		first = time.Duration(250+rand.Intn(450)) * time.Millisecond
+		mode = hmDeliver
+	}
+	if !sleep(first) {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(pp), 0o755)
@@ -251,7 +257,7 @@ func (f *zgfake) write(u *zguser, rec *zgrec, mode zgmode) {
 		return
 	}
 	limit := f.size
-	if mode == gmHalf || mode == gmHalfErr {
+	if mode == hmHalf || mode == hmHalfErr {
 		limit = f.size / 2
 	}
 	chunk := f.size / 10
@@ -280,11 +286,11 @@ func (f *zgfake) write(u *zguser, rec *zgrec, mode zgmode) {
 	}
 	fh.Close()
 	f.mu.Lock()
-	if mode == gmHalfErr && u.rec == rec {
+	if mode == hmHalfErr && u.rec == rec {
 		rec.state = "Completed, Errored"
 	}
 	f.mu.Unlock()
-	if mode != gmDeliver {
+	if mode != hmDeliver {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(f.finalPath()), 0o755)
@@ -298,7 +304,7 @@ func (f *zgfake) write(u *zguser, rec *zgrec, mode zgmode) {
 	}
 }
 
-func (f *zgfake) Transfer(ctx context.Context, user, filename string) (slskd.Transfer, bool, error) {
+func (f *zhfake) Transfer(ctx context.Context, user, filename string) (slskd.Transfer, bool, error) {
 	if f.slowTr > 0 {
 		select {
 		case <-ctx.Done():
@@ -318,20 +324,20 @@ func (f *zgfake) Transfer(ctx context.Context, user, filename string) (slskd.Tra
 	return slskd.Transfer{Filename: filename, State: u.rec.state, BytesTransferred: u.rec.bytes, Size: f.size}, true, nil
 }
 
-type zgcfg struct {
+type zhcfg struct {
 	nsrc     int
 	rescue   int // 0 none, 1 finds nothing, 2 finds reliable deliverer, 3 blocks until ctx
 	reliable int // index of the always-delivering user, -1 none
 	slowTr   bool
 }
 
-func zgscript(rng *rand.Rand, allowDeliver bool) []zgmode {
-	all := []zgmode{gmRefuse, gmNotEnq, gmSilent, gmRejected, gmErrored, gmTimedOut, gmQueued, gmStuck, gmHalf, gmHalfErr, gmUnreach}
+func zhscript(rng *rand.Rand, allowDeliver bool) []zhmode {
+	all := []zhmode{hmRefuse, hmNotEnq, hmSilent, hmRejected, hmErrored, hmTimedOut, hmQueued, hmStuck, hmHalf, hmHalfErr, hmUnreach, hmLate, hmLate}
 	n := 1 + rng.Intn(2)
-	var out []zgmode
+	var out []zhmode
 	for i := 0; i < n; i++ {
 		if allowDeliver && rng.Intn(4) == 0 {
-			out = append(out, gmDeliver)
+			out = append(out, hmDeliver)
 		} else {
 			out = append(out, all[rng.Intn(len(all))])
 		}
@@ -339,17 +345,20 @@ func zgscript(rng *rand.Rand, allowDeliver bool) []zgmode {
 	return out
 }
 
-type zgres struct {
+type zhres struct {
 	seed  int64
 	viol  []string
 	trace []string
 }
 
-func zgrun(seed int64, live bool) zgres {
+var stormEndNano atomic.Int64
+
+func zhrun(seed int64, live bool) zhres {
+	stormEndNano.Store(0)
 	rng := rand.New(rand.NewSource(seed))
 	root, _ := os.MkdirTemp("", "zd")
 	defer os.RemoveAll(root)
-	f := &zgfake{clk: &zclock{}, inc: filepath.Join(root, "inc"), down: filepath.Join(root, "down"), users: map[string]*zguser{}, size: zfile.Size, done: make(chan struct{}), remote: zremote}
+	f := &zhfake{clk: &zclock{}, inc: filepath.Join(root, "inc"), down: filepath.Join(root, "down"), users: map[string]*zhuser{}, size: zfile.Size, done: make(chan struct{}), remote: zremote}
 	f.live = live
 	f.data = zdata(zfile.Size)
 	os.MkdirAll(f.inc, 0o755)
@@ -363,14 +372,14 @@ func zgrun(seed int64, live bool) zgres {
 	if live && rng.Intn(3) != 0 {
 		reliable = rng.Intn(nsrc)
 	}
-	rescue := rng.Intn(7)
+	rescue := rng.Intn(10)
 	if live && reliable < 0 {
-		rescue = 2 + 3*rng.Intn(2) // the deliverer is only found by the rescue
+		rescue = []int{2, 5, 7}[rng.Intn(3)] // the deliverer is only found by the rescue
 	}
 	for i, n := range names {
-		u := &zguser{name: n, script: zgscript(rng, true)}
+		u := &zhuser{name: n, script: zhscript(rng, true)}
 		if i == reliable {
-			u.script = []zgmode{gmDeliver}
+			u.script = []zhmode{hmDeliver}
 		} else if live {
 			// non-reliable users: no accidental delivery needed
 		}
@@ -380,13 +389,13 @@ func zgrun(seed int64, live bool) zgres {
 		// stale record from an earlier attempt
 		switch rng.Intn(5) {
 		case 0:
-			u.rec = &zgrec{"Completed, Rejected", 0, zbase.Add(-time.Hour)}
+			u.rec = &zhrec{"Completed, Rejected", 0, zbase.Add(-time.Hour)}
 		case 1:
-			u.rec = &zgrec{"Completed, Errored", 0, zbase.Add(-time.Hour)}
+			u.rec = &zhrec{"Completed, Errored", 0, zbase.Add(-time.Hour)}
 		case 2:
-			u.rec = &zgrec{"Completed, Succeeded", f.size, zbase.Add(-time.Hour)}
+			u.rec = &zhrec{"Completed, Succeeded", f.size, zbase.Add(-time.Hour)}
 		case 3:
-			u.rec = &zgrec{"InProgress", 5000, zbase.Add(-time.Hour)}
+			u.rec = &zhrec{"InProgress", 5000, zbase.Add(-time.Hour)}
 		}
 		// stale partial (correct prefix)
 		if rng.Intn(4) == 0 {
@@ -413,8 +422,11 @@ func zgrun(seed int64, live bool) zgres {
 		RescueWait: 150 * time.Millisecond, BusyWait: 5 * time.Millisecond,
 		now: f.clk.now,
 	}
-	if rescue == 5 {
+	if rescue == 5 || rescue == 7 {
 		srv.OpenLimit = 800 * time.Millisecond
+	}
+	if rescue == 7 {
+		srv.RescueWait = 600 * time.Millisecond // harness: the search must fit its bound
 	}
 	f.s = srv
 	f.pkey = names[0] + "\x00" + zremote
@@ -434,10 +446,10 @@ func zgrun(seed int64, live bool) zgres {
 			time.Sleep(time.Duration(rand.Intn(10)) * time.Millisecond)
 			return nil, nil
 		}
-	case 2, 5:
-		f.users["rescued"] = &zguser{name: "rescued", script: []zgmode{gmDeliver}}
+	case 2, 5, 7:
+		f.users["rescued"] = &zhuser{name: "rescued", script: []zhmode{hmDeliver}}
 		if !live {
-			f.users["rescued"].script = zgscript(rng, true)
+			f.users["rescued"].script = zhscript(rng, true)
 		}
 		var rmu sync.Mutex
 		srv.Rescue = func(ctx context.Context, file library.File) ([]Source, error) {
@@ -447,11 +459,17 @@ func zgrun(seed int64, live bool) zgres {
 			if rescue == 5 {
 				d = time.Duration(40+rand.Intn(90)) * time.Millisecond
 			}
+			if rescue == 7 {
+				d = time.Duration(100+rand.Intn(250)) * time.Millisecond
+			}
 			rmu.Unlock()
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(d):
+			}
+			if rescue == 7 {
+				return []Source{{User: "rescued", File: file}, {User: "rescued", File: file}, {User: names[0], File: file}}, nil
 			}
 			return []Source{{User: "rescued", File: file}}, nil
 		}
@@ -471,6 +489,29 @@ func zgrun(seed int64, live bool) zgres {
 				return nil, errors.New("search failed")
 			}
 			return nil, nil
+		}
+	}
+	if rescue == 8 || rescue == 9 {
+		f.users["rescued"] = &zhuser{name: "rescued", script: zhscript(rng, true)}
+		srv.Rescue = func(ctx context.Context, file library.File) ([]Source, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(10+rand.Intn(150)) * time.Millisecond):
+			}
+			if rescue == 9 {
+				panic("rescue boom")
+			}
+			return []Source{{User: "rescued", File: file}}, errors.New("half a result")
+		}
+	}
+	// instant after which no request of the round is alive (0: none)
+	if base := srv.Rescue; base != nil {
+		srv.Rescue = func(ctx context.Context, file library.File) ([]Source, error) {
+			if se := stormEndNano.Load(); se != 0 && time.Now().UnixNano() > se+int64(3*time.Millisecond) {
+				f.violate("(h2) rescue search started %v after every request of the round was cancelled", time.Duration(time.Now().UnixNano()-se))
+			}
+			return base(ctx, file)
 		}
 	}
 	zrescueUsed := rescue
@@ -538,15 +579,26 @@ func zgrun(seed int64, live bool) zgres {
 		}
 		f.tr("round %d: %d requests", r, k)
 		storm := rng.Intn(3) == 0
+		stormDone := make(chan struct{})
+		stormExited := make(chan struct{})
+		if !storm {
+			close(stormExited)
+		}
 		pctx, pcancel := context.WithCancel(context.Background())
 		var stormEnd time.Time
 		var stormMu sync.Mutex
-		logFrom := zgLogCount()
+		logFrom := zhLogCount()
 		if storm {
 			d := time.Duration(80+rng.Intn(500)) * time.Millisecond
 			go func() {
-				time.Sleep(d)
+				defer close(stormExited)
+				select {
+				case <-time.After(d):
+				case <-stormDone:
+					return
+				}
 				pcancel()
+				stormEndNano.Store(time.Now().UnixNano())
 				stormMu.Lock()
 				stormEnd = time.Now()
 				stormMu.Unlock()
@@ -576,13 +628,16 @@ func zgrun(seed int64, live bool) zgres {
 			}(i, sp)
 		}
 		reqs.Wait()
+		close(stormDone)
+		<-stormExited
 		pcancel()
+		stormEndNano.Store(0)
 		if storm {
 			time.Sleep(10 * time.Millisecond)
 			stormMu.Lock()
 			se := stormEnd
 			stormMu.Unlock()
-			for _, ln := range zgLogsSince(logFrom) {
+			for _, ln := range zhLogsSince(logFrom) {
 				if !se.IsZero() && ln.at.After(se.Add(3*time.Millisecond)) && strings.Contains(ln.text, "not asking again") {
 					f.violate("(h) cool-down logged %v after every request was cancelled: %s", ln.at.Sub(se), ln.text)
 				}
@@ -673,9 +728,9 @@ func zgrun(seed int64, live bool) zgres {
 	f.mu.Unlock()
 	// (b) per-user per-pass
 	f.mu.Lock()
-	seen := map[string]*zgdl{}
+	seen := map[string]*zhdl{}
 	for _, d := range f.dls {
-		if d.failed || d.mode == gmUnreach {
+		if d.failed || d.mode == hmUnreach {
 			continue
 		}
 		k := d.user + "|" + d.key
@@ -689,10 +744,10 @@ func zgrun(seed int64, live bool) zgres {
 		}
 	}
 	f.mu.Unlock()
-	return zgres{seed: seed, viol: f.viol, trace: f.trace}
+	return zhres{seed: seed, viol: f.viol, trace: f.trace}
 }
 
-func (f *zgfake) observe(what string) {
+func (f *zhfake) observe(what string) {
 	f.s.mu.Lock()
 	fail := 0
 	if p := f.s.plays[f.pkey]; p != nil {
@@ -700,12 +755,12 @@ func (f *zgfake) observe(what string) {
 	}
 	dv := f.deliv.Load()
 	f.mu.Lock()
-	f.obs = append(f.obs, zgobs{fail, len(f.dls), dv, what})
+	f.obs = append(f.obs, zhobs{fail, len(f.dls), dv, what})
 	f.mu.Unlock()
 	f.s.mu.Unlock()
 }
 
-func (f *zgfake) jump(d time.Duration) {
+func (f *zhfake) jump(d time.Duration) {
 	if d >= 10*time.Minute {
 		for i := 0; i < 400 && f.active.Load() > 0; i++ {
 			time.Sleep(5 * time.Millisecond)
@@ -714,11 +769,11 @@ func (f *zgfake) jump(d time.Duration) {
 	f.clk.advance(d)
 }
 
-func (f *zgfake) deliverReachable(reliable, rescue int) bool {
-	return reliable >= 0 || rescue == 2 || rescue == 5
+func (f *zhfake) deliverReachable(reliable, rescue int) bool {
+	return reliable >= 0 || rescue == 2 || rescue == 5 || rescue == 7
 }
 
-func zgseeds(t *testing.T, from, n int64, live bool) {
+func zhseeds(t *testing.T, from, n int64, live bool) {
 	base := runtime.NumGoroutine()
 	var mu sync.Mutex
 	bad := 0
@@ -730,7 +785,7 @@ func zgseeds(t *testing.T, from, n int64, live bool) {
 		go func(s int64) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r := zgrun(s, live)
+			r := zhrun(s, live)
 			if len(r.viol) > 0 {
 				mu.Lock()
 				bad++
@@ -761,10 +816,10 @@ func zgseeds(t *testing.T, from, n int64, live bool) {
 	}
 }
 
-func TestZGModelSafety(t *testing.T) { zgseeds(t, 1000, modelSeeds(), false) }
-func TestZGModelLive(t *testing.T)   { zgseeds(t, 2000, modelSeeds(), true) }
+func TestZHModelSafety(t *testing.T) { zhseeds(t, 1000, modelSeeds(), false) }
+func TestZHModelLive(t *testing.T)   { zhseeds(t, 2000, modelSeeds(), true) }
 
-func TestZGOne(t *testing.T) {
+func TestZHOne(t *testing.T) {
 	if os.Getenv("ZSEED") == "" {
 		t.Skip("set ZSEED (and ZLIVE=1) to replay one seed with its trace")
 	}
@@ -772,7 +827,7 @@ func TestZGOne(t *testing.T) {
 	fmt.Sscan(os.Getenv("ZSEED"), &seed)
 	live := os.Getenv("ZLIVE") != ""
 	for i := 0; i < 20; i++ {
-		r := zgrun(seed, live)
+		r := zhrun(seed, live)
 		if len(r.viol) > 0 {
 			t.Logf("violations %v\n%s", r.viol, strings.Join(r.trace, "\n"))
 			return
@@ -780,7 +835,7 @@ func TestZGOne(t *testing.T) {
 	}
 }
 
-func zgrange(t *testing.T, live bool) {
+func zhrange(t *testing.T, live bool) {
 	if os.Getenv("ZFROM") == "" {
 		t.Skip("set ZFROM (and ZN) to run another range of seeds")
 	}
@@ -791,45 +846,45 @@ func zgrange(t *testing.T, live bool) {
 	if v := os.Getenv("ZN"); v != "" {
 		fmt.Sscan(v, &n)
 	}
-	zgseeds(t, from, n, live)
+	zhseeds(t, from, n, live)
 }
-func TestZGRangeSafety(t *testing.T) { zgrange(t, false) }
-func TestZGRangeLive(t *testing.T)   { zgrange(t, true) }
+func TestZHRangeSafety(t *testing.T) { zhrange(t, false) }
+func TestZHRangeLive(t *testing.T)   { zhrange(t, true) }
 
-type zglog struct {
+type zhlog struct {
 	at   time.Time
 	text string
 }
 
-var zgLogMu sync.Mutex
-var zgLogs []zglog
+var zhLogMu sync.Mutex
+var zhLogs []zhlog
 
-type zgHook struct{}
+type zhHook struct{}
 
-func (zgHook) Write(b []byte) (int, error) {
-	zgLogMu.Lock()
-	zgLogs = append(zgLogs, zglog{time.Now(), string(b)})
-	zgLogMu.Unlock()
+func (zhHook) Write(b []byte) (int, error) {
+	zhLogMu.Lock()
+	zhLogs = append(zhLogs, zhlog{time.Now(), string(b)})
+	zhLogMu.Unlock()
 	return len(b), nil
 }
-func zgLogCount() int { zgLogMu.Lock(); defer zgLogMu.Unlock(); return len(zgLogs) }
-func zgLogsSince(i int) []zglog {
-	zgLogMu.Lock()
-	defer zgLogMu.Unlock()
-	return append([]zglog(nil), zgLogs[i:]...)
+func zhLogCount() int { zhLogMu.Lock(); defer zhLogMu.Unlock(); return len(zhLogs) }
+func zhLogsSince(i int) []zhlog {
+	zhLogMu.Lock()
+	defer zhLogMu.Unlock()
+	return append([]zhlog(nil), zhLogs[i:]...)
 }
 
 // sequential runner (the log hook is global)
-func zgseq(t *testing.T, from, n int64, live bool) {
-	log.SetOutput(zgHook{})
+func zhseq(t *testing.T, from, n int64, live bool) {
+	log.SetOutput(zhHook{})
 	defer log.SetOutput(os.Stderr)
 	base := runtime.NumGoroutine()
 	bad := 0
 	for s := from; s < from+n; s++ {
-		zgLogMu.Lock()
-		zgLogs = nil
-		zgLogMu.Unlock()
-		r := zgrun(s, live)
+		zhLogMu.Lock()
+		zhLogs = nil
+		zhLogMu.Unlock()
+		r := zhrun(s, live)
 		if len(r.viol) > 0 {
 			bad++
 			var b strings.Builder
@@ -855,7 +910,7 @@ func zgseq(t *testing.T, from, n int64, live bool) {
 	}
 }
 
-func zgrangeEnv(def int64) (int64, int64) {
+func zhrangeEnv(def int64) (int64, int64) {
 	from, n := def, modelSeeds()
 	if v := os.Getenv("ZFROM"); v != "" {
 		fmt.Sscan(v, &from)
@@ -865,25 +920,25 @@ func zgrangeEnv(def int64) (int64, int64) {
 	}
 	return from, n
 }
-func TestZGSeqSafety(t *testing.T) { f, n := zgrangeEnv(10000); zgseq(t, f, n, false) }
-func TestZGSeqLive(t *testing.T)   { f, n := zgrangeEnv(20000); zgseq(t, f, n, true) }
+func TestZHSeqSafety(t *testing.T) { f, n := zhrangeEnv(10000); zhseq(t, f, n, false) }
+func TestZHSeqLive(t *testing.T)   { f, n := zhrangeEnv(20000); zhseq(t, f, n, true) }
 
-func TestZGLog(t *testing.T) {
+func TestZHLog(t *testing.T) {
 	if os.Getenv("ZSEED") == "" {
 		t.Skip("set ZSEED (and ZLIVE=1)")
 	}
 	var seed int64
 	fmt.Sscan(os.Getenv("ZSEED"), &seed)
-	log.SetOutput(zgHook{})
+	log.SetOutput(zhHook{})
 	defer log.SetOutput(os.Stderr)
 	for i := 0; i < 5; i++ {
-		zgLogMu.Lock()
-		zgLogs = nil
-		zgLogMu.Unlock()
-		r := zgrun(seed, os.Getenv("ZLIVE") != "")
+		zhLogMu.Lock()
+		zhLogs = nil
+		zhLogMu.Unlock()
+		r := zhrun(seed, os.Getenv("ZLIVE") != "")
 		if len(r.viol) > 0 {
 			t.Logf("violations %v", r.viol)
-			for _, l := range zgLogsSince(0) {
+			for _, l := range zhLogsSince(0) {
 				t.Logf("%s %s", l.at.Format("05.000"), l.text)
 			}
 			return

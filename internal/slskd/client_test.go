@@ -209,3 +209,11 @@ func TestA409OutsideTheSearchRoutesIsNotNotConnected(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestADownloadRefusedBecauseSlskdIsLoggedOutIsNotTheUsersFault(t *testing.T) {
+	err := serverAnswering(t, 500, "The server connection must be connected and logged in to fetch user information (currently: Disconnected)").
+		Download(context.Background(), "u", "a", 1)
+	if !errors.Is(err, ErrNotConnected) {
+		t.Errorf("got %v", err)
+	}
+}
