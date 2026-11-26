@@ -92,6 +92,14 @@ func main() {
 			}
 			return out
 		},
+		Rescue: func(ctx context.Context, f library.File) ([]serve.Source, error) {
+			copies, err := searcher.FindFile(ctx, f)
+			var out []serve.Source
+			for _, c := range copies {
+				out = append(out, serve.Source{User: c.User, File: c.File})
+			}
+			return out, err
+		},
 		DownloadsDir:  func() string { s, _ := store.Get(); return s.DownloadsDir },
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
 	}
