@@ -282,7 +282,7 @@ func TestACoolingFileWithAStuckTransferStaysRefused(t *testing.T) {
 	}
 }
 
-func TestARequestCancelledDuringTheRescueSearchStartsNoCoolDownAndBlamesNobody(t *testing.T) {
+func TestARequestCancelledDuringTheRescueSearchStartsNoCoolDown(t *testing.T) {
 	s, d, _, _ := liveServer(t, errors.New("failed to connect"))
 	withSources(s, 2)
 	s.Rescue = func(ctx context.Context, f library.File) ([]Source, error) {
@@ -298,21 +298,12 @@ func TestARequestCancelledDuringTheRescueSearchStartsNoCoolDownAndBlamesNobody(t
 	if _, ok := s.Cooling("peer", track); ok {
 		t.Error("cooling")
 	}
-	// peer really failed before the search; second's failure was cut short by
-	// the cancel: it is not marked bad, but it was asked, so it stays tried.
-	if failures(s) != 0 || badUsers(s) != 1 {
+	// Both users failed before the search began: that is a fact about them,
+	// whoever was listening, so both marks stand. The listener leaving only
+	// leaves the end of the pass (the cool-down) to the next request.
+	if failures(s) != 0 || badUsers(s) != 2 {
 		t.Errorf("failures %d, bad users %d", failures(s), badUsers(s))
 	}
-	s.mu.Lock()
-	for _, p := range s.plays {
-		if _, bad := p.bad["second"]; bad {
-			t.Error("the user whose failure was cut short by the cancel is marked bad")
-		}
-		if !p.tried["second"] {
-			t.Error("a user who was asked in this pass must stay tried")
-		}
-	}
-	s.mu.Unlock()
 	if n := d.count(); n != 2 {
 		t.Errorf("downloads %d", n)
 	}

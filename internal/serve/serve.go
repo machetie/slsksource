@@ -786,29 +786,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 // request.
 func (s *Server) next(ctx context.Context, user string, f library.File, from Source, why string) bool {
 	name := path.Base(f.Path)
-	var (
-		marked  bool
-		prevBad time.Time
-		hadBad  bool
-	)
-	// cancelled takes back the marks made against from: the listener leaving
-	// says nothing about the user. The caller holds mu.
-	cancelled := func(p *play) {
-		if !marked || p.sources[p.idx] != from || p.rescuing != nil {
-			// Nothing to take back; or the play has moved on to another user;
-			// or another request's rescue search is still running for this
-			// very failure, and its outcome decides what the marks become.
-			return
-		}
-		if hadBad {
-			p.bad[from.User] = prevBad
-		} else {
-			delete(p.bad, from.User)
-		}
-		// from stays tried: it was asked in this pass, whoever was listening,
-		// and is not asked again before the pass ends.
-		p.started = time.Time{}
-	}
+	marked := false
 	for {
 		s.mu.Lock()
 		p := s.state(user, f)
@@ -820,37 +798,51 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			s.mu.Unlock()
 			return false // this failure is already counted
 		}
+		if marked && !p.tried[from.User] {
+			// The pass started over while this request waited: from delivered
+			// after all. There is nothing left to give up on.
+			s.mu.Unlock()
+			return true
+		}
 		now := s.clock()
-		if p.bad == nil {
-			p.bad = map[string]time.Time{}
-		}
-		if p.tried == nil {
-			p.tried = map[string]bool{}
-		}
 		if !marked {
+			// from failed: that is a fact about this attempt, whoever was
+			// listening and whatever becomes of this request. The marks are
+			// made once and never taken back.
 			marked = true
-			prevBad, hadBad = p.bad[from.User]
+			if p.bad == nil {
+				p.bad = map[string]time.Time{}
+			}
+			if p.tried == nil {
+				p.tried = map[string]bool{}
+			}
+			p.bad[from.User] = now
+			p.tried[from.User] = true
+			p.why, p.asking, p.unsure = why, false, false
 		}
-		p.bad[from.User] = now
-		p.tried[from.User] = true
-		p.why, p.asking, p.unsure = why, false, false
 		if p.choose(now) {
 			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 			s.mu.Unlock()
 			return true
 		}
-		if ch := p.rescuing; ch != nil { // another reader is searching
+		// Nobody is left. Ending the pass (a rescue search, a cool-down) is
+		// for a listener who is still there: one who has left leaves it to
+		// the next request, which finds every source tried.
+		if ctx.Err() != nil {
+			if p.rescuing == nil {
+				p.started = time.Time{} // the attempt is over
+			}
+			s.mu.Unlock()
+			return false
+		}
+		if ch := p.rescuing; ch != nil { // another request is searching
 			s.mu.Unlock()
 			select {
 			case <-ch:
-				continue
 			case <-ctx.Done():
-				s.mu.Lock()
-				cancelled(s.state(user, f))
-				s.mu.Unlock()
-				return false
 			}
+			continue // the checks above settle what happened meanwhile
 		}
 		if s.Rescue != nil && now.Sub(p.rescuedAt) >= rescueEvery {
 			ch := make(chan struct{})
@@ -861,7 +853,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			s.mu.Unlock()
 			rctx, cancel := context.WithTimeout(ctx, s.rescueWait())
-			found, err := s.Rescue(rctx, f)
+			found, err := s.rescue(rctx, f)
 			cancel()
 			s.mu.Lock()
 			p.rescuing = nil
@@ -874,18 +866,20 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 				}
 			}
 			p.sources = append(p.sources, added...)
-			if p.failed != "" || p.sources[p.idx] != from {
+			switch {
+			case p.failed != "" || p.sources[p.idx] != from:
 				s.mu.Unlock()
 				return p.failed == "" // counted already, or moved on, meanwhile
-			}
-			if ctx.Err() != nil {
-				// The request was cancelled while searching: no cool-down, nobody blamed.
+			case !p.tried[from.User]:
+				s.mu.Unlock()
+				return true // from delivered while the search ran
+			case ctx.Err() != nil:
+				// The listener left while searching: the search told nothing,
+				// so it may run again soon, and the next request ends the pass.
 				p.rescuedAt = s.clock().Add(30*time.Second - rescueEvery)
-				cancelled(p)
+				p.started = time.Time{}
 				s.mu.Unlock()
 				return false
-			}
-			switch {
 			case err != nil:
 				log.Printf("slsksource: %s: rescue search did not run: %v", name, err)
 				// Nothing was learned: allow another try in half a minute, not in ten.
@@ -895,7 +889,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			default:
 				log.Printf("slsksource: %s: rescue search found %d other users with it", name, len(added))
 			}
-			if len(added) > 0 && p.sources[p.idx] == from && p.choose(s.clock()) {
+			if len(added) > 0 && p.choose(s.clock()) {
 				p.started, p.baseSize = time.Time{}, noBase
 				log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 				s.mu.Unlock()
@@ -907,6 +901,17 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		s.mu.Unlock()
 		return false
 	}
+}
+
+// rescue runs the rescue search; a panic in it is an error like any other, so
+// that requests waiting on the search are always released.
+func (s *Server) rescue(ctx context.Context, f library.File) (found []Source, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			found, err = nil, fmt.Errorf("the rescue search panicked: %v", r)
+		}
+	}()
+	return s.Rescue(ctx, f)
 }
 
 // failure is why the last attempt for the file ended with no source left.
@@ -1179,9 +1184,14 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			continue
 		}
 		if pos == start && time.Since(begin) > s.openLimit() {
+			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
+			if s.clock().Sub(s.startedAt(user, f)) < s.firstByte() {
+				// This source was asked only a moment ago, after others
+				// failed: the request has run out of time, the source has not.
+				return errors.New(why)
+			}
 			// The source counts as tried, like any other failure: it is not
 			// asked again in this pass, and the file cools when none is left.
-			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
 			s.next(ctx, user, f, src, why)
 			return errors.New(why)
 		}

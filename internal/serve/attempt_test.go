@@ -93,9 +93,22 @@ func TestARecordFromAnEarlierAttemptDoesNotFailTheOneBeingAsked(t *testing.T) {
 
 func TestASourceThatLeavesAnEmptyFileAndSendsNothingIsAskedOnce(t *testing.T) {
 	d := &slowDaemon{after: slskd.Transfer{State: "InProgress"}}
-	s, _, inc := slowServer(t, d)
+	s, clk, inc := slowServer(t, d)
 	s.OpenLimit = 150 * time.Millisecond
 	putStale(t, inc, 0) // slskd made the file, and no byte ever came
+	// Time passes while a request waits: a source asked long ago, not just now.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				clk.Advance(time.Second)
+			}
+		}
+	}()
 	for i := 0; i < 4; i++ {
 		if resp, _ := get(t, s, ""); resp.StatusCode != 502 {
 			t.Fatalf("request %d: status %d", i, resp.StatusCode)
