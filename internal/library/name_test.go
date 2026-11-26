@@ -251,3 +251,10 @@ func names(rs []Release) []string {
 	}
 	return out
 }
+
+func TestAnArtistsDiscographyFolderIsJustTheArtist(t *testing.T) {
+	got := Build([]slskd.Response{{Username: "u", Files: []slskd.File{{Filename: `Music\Daft Punk - Discography\1999 - Homework\01 - Daftendirekt.mp3`, Size: 3_000_000}}}}, Options{Query: "daft punk", Limit: 10, Now: time.Unix(1_800_000_000, 0)})
+	if len(got) != 1 || got[0].Name != "Daft Punk - Homework [MP3]" {
+		t.Errorf("got %v", names(got))
+	}
+}

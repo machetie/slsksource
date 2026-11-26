@@ -205,8 +205,12 @@ func pathArtist(above, lower []string, limit int, qw []string) string {
 	if len(cands) == 0 {
 		return ""
 	}
-	return tidy(cands[0])
+	// "Artist - Discography" is the artist's shelf, not part of the name: left in, the album
+	// would read as a multi-album pack.
+	return tidy(shelfWord.ReplaceAllString(cands[0], ""))
 }
+
+var shelfWord = regexp.MustCompile(`(?i)[\s_.-]*[\[(]?\b(discography|discografia|diskografie|complete works|collection)\b[\])]?[\s_.-]*$`)
 
 func containsNorm(whole, part string) bool {
 	return strings.Contains(" "+Normalize(whole)+" ", " "+Normalize(part)+" ")
