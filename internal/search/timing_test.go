@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,7 +174,7 @@ func TestVariantsStripBracketsAndCreditsAndKeepNonASCIIAsTyped(t *testing.T) {
 		{"Artist - Song (Remastered 2011) (feat. X)", []string{"artist song remastered 2011 feat x", "artist song 2011 feat x", "artist song"}},
 		{"Dance With Somebody", []string{"dance with somebody"}},
 		{"Capcom モンスターハンター3 (tri-)", []string{"Capcom モンスターハンター3 (tri-)", "capcom モンスターハンター3"}},
-		{"Beyoncé Halo", []string{"Beyoncé Halo"}},
+		{"Beyoncé Halo", []string{"Beyoncé Halo", "beyonce halo"}},
 		{"daft punk discovery", []string{"daft punk discovery"}},
 	}
 	for _, c := range cases {
@@ -196,6 +197,64 @@ func TestVariantsStripBracketsAndCreditsAndKeepNonASCIIAsTyped(t *testing.T) {
 
 func TestNormalizeKeepsMarks(t *testing.T) {
 	if got := Normalize("Beyoncé — Halo!"); got != "beyoncé halo" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestVariantsAddAnASCIIFoldedFormForAccentedLatinLettersOnly(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"Bestia Metálica", []string{"Bestia Metálica", "bestia metalica"}},
+		{"MØ Attack of the Ghost Riders", []string{"MØ Attack of the Ghost Riders", "mo attack of the ghost riders"}},
+		{"MØ", []string{"MØ", "mo"}},
+		{"Sigur Rós Hoppípolla", []string{"Sigur Rós Hoppípolla", "sigur ros hoppipolla"}},
+		{"Mötley Crüe Straße", []string{"Mötley Crüe Straße", "motley crue strasse"}},
+		{"cafe\u0301 tacvba", []string{"cafe\u0301 tacvba", "cafe tacvba"}}, // decomposed accent
+		// Other scripts go out as typed, and their marks are not folded.
+		{"Амбисаша 88 чашек кофе", []string{"Амбисаша 88 чашек кофе"}},
+		{"Йога Йод", []string{"Йога Йод"}},
+		{"The Studio Project ทุกคืน", []string{"The Studio Project ทุกคืน"}},
+		{"Capcom モンスターハンター3", []string{"Capcom モンスターハンター3"}},
+	}
+	for _, c := range cases {
+		got := Variants(c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("%q: %q, want %q", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("%q: %q, want %q", c.in, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+func TestVariantsCutALongQueryToItsFirstSixWordsWithoutBrackets(t *testing.T) {
+	long := "SaD Symphony and Metallica Fade To Black (Metallica Tribute Live with Symphony Orchestra)"
+	got := Variants(long)
+	want := []string{
+		"sad symphony and metallica fade to black metallica tribute live with symphony orchestra",
+		"sad symphony and metallica fade to",
+	}
+	if len(got) > 3 || len(got) < 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("%q", got)
+	}
+	// Eight words or fewer: no cut.
+	for _, q := range []string{"one two three four five six seven eight"} {
+		for _, v := range Variants(q)[1:] {
+			if len(strings.Fields(v)) == 6 {
+				t.Errorf("%q: unexpected cut %q", q, v)
+			}
+		}
+	}
+	// An accented long query: as typed, the folded form, then the cut one; never more than three.
+	acc := "Bestia Metálica Solo Vivirá Una Canción Muy Larga De Verdad"
+	got = Variants(acc)
+	if len(got) != 3 || got[1] != "bestia metalica solo vivira una cancion muy larga de verdad" || got[2] != "bestia metálica solo vivirá una canción" {
 		t.Errorf("%q", got)
 	}
 }
