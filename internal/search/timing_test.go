@@ -79,13 +79,19 @@ func TestARepeatWhileTheSearchRunsDoesNotStartAnother(t *testing.T) {
 	d := &scripted{delay: map[string]time.Duration{"artist album": 300 * time.Millisecond}, files: map[string]string{"artist album": `Music\Artist\Album\01 B.flac`}}
 	s := scriptedSearcher(t, d)
 	s.FirstAnswer = 80 * time.Millisecond
-	for i := 0; i < 3; i++ {
+	// A caller that gives up before anything has arrived gets no answer at all,
+	// never an empty one: Ether would remember "nothing here".
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	got0, err := s.Releases(ctx, "artist album", "playback")
+	cancel()
+	if err == nil || len(got0) != 0 {
+		t.Fatalf("an early caller must see an error, not an empty answer: %d, %v", len(got0), err)
+	}
+	// A caller that stays is answered when the first results exist, past the deadline.
+	for i := 0; i < 2; i++ {
 		got, err := s.Releases(context.Background(), "artist album", "playback")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 && len(got) != 0 {
-			t.Fatalf("nothing has arrived yet: %d", len(got))
+		if err != nil || len(got) != 1 {
+			t.Fatalf("waiting callers get the results: %d, %v", len(got), err)
 		}
 	}
 	got, _ := s.Releases(context.Background(), "ARTIST: album", "playback")

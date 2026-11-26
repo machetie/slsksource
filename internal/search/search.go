@@ -273,7 +273,21 @@ func (s *Searcher) Releases(ctx context.Context, query, purpose string) ([]libra
 		defer e.mu.Unlock()
 		return e.releases, e.err
 	case <-timer.C:
-		return e.snapshot(), nil
+		if got := e.snapshot(); len(got) > 0 {
+			return got, nil
+		}
+		// Nothing yet. An empty answer would be taken as "Soulseek has nothing"
+		// and remembered by Ether, so keep the request open instead: Ether stops
+		// waiting, counts this source as still pending, and its next request for
+		// the same query is answered from this entry.
+		select {
+		case <-e.done:
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.releases, e.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	case <-ctx.Done():
 		if got := e.snapshot(); len(got) > 0 {
 			return got, nil
