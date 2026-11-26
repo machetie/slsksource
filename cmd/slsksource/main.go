@@ -263,12 +263,13 @@ func main() {
 	mux.Handle("/", logRequests(plugin))
 
 	srv := &http.Server{Addr: proc.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sctx)
-		releases.Flush() // the store writes in the background: do not lose the last releases
 	}()
 	var err error
 	if proc.TLSCert != "" && proc.TLSKey != "" {
@@ -279,8 +280,13 @@ func main() {
 		err = srv.ListenAndServe()
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		releases.Flush()
 		log.Fatalf("slsksource: %v", err)
 	}
+	// ListenAndServe returns as soon as Shutdown begins: wait for it to end,
+	// then write what the store still holds only in memory.
+	<-stopped
+	releases.Flush()
 }
 
 // fileIndex is the file Ether asked for: by index, by path, or the only one.
