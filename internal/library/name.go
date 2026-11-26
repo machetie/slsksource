@@ -207,10 +207,18 @@ func pathArtist(above, lower []string, limit int, qw []string) string {
 	}
 	// "Artist - Discography" is the artist's shelf, not part of the name: left in, the album
 	// would read as a multi-album pack.
-	return tidy(shelfWord.ReplaceAllString(cands[0], ""))
+	// "Artist - Discography (1990-2020) [FLAC]" is the artist's shelf, not part of the name:
+	// left in, the album would read as a multi-album pack. A folder that is nothing but the
+	// shelf word names nobody.
+	for _, c := range cands {
+		if a := tidy(shelfWord.ReplaceAllString(c, "")); a != "" {
+			return a
+		}
+	}
+	return ""
 }
 
-var shelfWord = regexp.MustCompile(`(?i)[\s_.-]*[\[(]?\b(discography|discografia|diskografie|complete works|collection)\b[\])]?[\s_.-]*$`)
+var shelfWord = regexp.MustCompile(`(?i)[\s_.-]*[\[(]?\b((the|complete|full)\s+)?(discography|discografia|diskografie|complete works)\b[\])]?(\s*[\[(][^\])]*[\])]|\s*(19|20)\d\d\s*-\s*(19|20)\d\d)*[\s_.-]*$`)
 
 func containsNorm(whole, part string) bool {
 	return strings.Contains(" "+Normalize(whole)+" ", " "+Normalize(part)+" ")
@@ -243,25 +251,35 @@ func albumName(r *Release, parts []string, qw []string) string {
 	if leaf == "" {
 		leaf = strings.TrimSpace(parts[len(parts)-1])
 	}
-	// Three or more files agreeing on "Artist - " in front of varying titles is strong
-	// evidence. Fewer is not: "01 - Title - Subtitle" reads exactly like "01 - Artist -
-	// Title", so there the folders decide.
-	artist := ""
-	if len(r.Files) >= 3 {
-		artist = commonArtist(r.Files)
-	}
-	// "Artist - Album" folders already say it; without a query to check a folder above
-	// against, trust the leaf.
+	hit := func(s string) bool { return len(qw) > 0 && anyWord(newWordSet(Normalize(s)), qw) }
+	// What the folders above say. "Artist - Album" folders already say it; without a query
+	// to check a folder above against, trust the leaf.
 	leafSaysBoth := strings.Contains(leaf, " - ")
-	if artist == "" && !(len(qw) == 0 && leafSaysBoth) {
+	fromPath := ""
+	if !(len(qw) == 0 && leafSaysBoth) {
 		above := make([]string, 0, 3)
 		for i := len(parts) - 2; i >= 0; i-- {
 			above = append(above, parts[i])
 		}
-		artist = pathArtist(above, []string{leaf}, 3, qw)
+		fromPath = pathArtist(above, []string{leaf}, 3, qw)
 	}
-	if artist == "" && !leafSaysBoth {
-		artist = commonArtist(r.Files)
+	// What the file names say. "01 - Title - Subtitle" reads exactly like "01 - Artist -
+	// Title", so a first segment that is the album itself ("One More Time - Radio Edit" in
+	// the folder "One More Time") is a title, never the artist.
+	fromFiles := commonArtist(r.Files)
+	if fromFiles != "" && (containsNorm(leaf, fromFiles) || containsNorm(fromFiles, leaf)) {
+		fromFiles = ""
+	}
+	artist := fromPath
+	switch {
+	case fromPath == "":
+		if !leafSaysBoth {
+			artist = fromFiles
+		}
+	case fromFiles != "" && len(r.Files) >= 3 && (len(qw) == 0 || (hit(fromFiles) && !hit(fromPath))):
+		// The folder above is a shelf ("Misc"); three files or more name the artist asked
+		// for (or, with no search text to judge by, simply agree).
+		artist = fromFiles
 	}
 	if artist == "" || containsNorm(leaf, artist) {
 		return leaf
@@ -278,13 +296,17 @@ func fileName(parts []string, qw []string, f File) string {
 	}
 	// A file name whose two halves both carry words of the query ("Cool Artist - Great
 	// Track" for that search) names artist and title itself, whatever folder it lies in.
-	if a, t, ok := fileArtist(base); ok && len(qw) > 0 &&
+	// That holds only when no folder above is itself what was asked for: in "Eagles" a file
+	// "Hotel California - Live" is a title with a subtitle, however the search was worded.
+	artist := pathArtist(above, []string{title}, 4, qw)
+	folderAsked := artist != "" && len(qw) > 0 && anyWord(newWordSet(Normalize(artist)), qw)
+	if a, t, ok := fileArtist(base); ok && len(qw) > 0 && !folderAsked &&
 		anyWord(newWordSet(Normalize(a)), qw) && anyWord(newWordSet(Normalize(t)), qw) {
 		return a + " - " + t
 	}
 	// Otherwise the folders first; the file's own "Artist - Title" only when they show no
 	// artist: "Title - Subtitle" reads the same.
-	if artist := pathArtist(above, []string{title}, 4, qw); artist != "" {
+	if artist != "" {
 		if containsNorm(title, artist) {
 			return title
 		}

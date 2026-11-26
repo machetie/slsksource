@@ -258,3 +258,48 @@ func TestAnArtistsDiscographyFolderIsJustTheArtist(t *testing.T) {
 		t.Errorf("got %v", names(got))
 	}
 }
+
+func nameOf(t *testing.T, query string, paths ...string) string {
+	t.Helper()
+	var fs []slskd.File
+	for _, p := range paths {
+		fs = append(fs, slskd.File{Filename: p, Size: 30_000_000})
+	}
+	got := Build([]slskd.Response{{Username: "u", Files: fs}}, Options{Query: query, Limit: 10, Now: time.Unix(1_800_000_000, 0)})
+	if len(got) != 1 {
+		t.Fatalf("%q: %d releases %v", query, len(got), names(got))
+	}
+	return got[0].Name
+}
+
+func TestThreeFilesSharingATitleDoNotReplaceTheFolderArtist(t *testing.T) {
+	cases := []struct {
+		query, want string
+		paths       []string
+	}{
+		{"daft punk one more time", "Daft Punk - One More Time [MP3]", []string{`Music\Daft Punk\One More Time\01 - One More Time - Radio Edit.mp3`, `Music\Daft Punk\One More Time\02 - One More Time - Extended.mp3`, `Music\Daft Punk\One More Time\03 - One More Time - Dub.mp3`}},
+		{"eagles hotel california", "Eagles - Hotel California [FLAC]", []string{`Music\Eagles\Hotel California\01 - Hotel California - Live.flac`, `Music\Eagles\Hotel California\02 - Hotel California - Studio.flac`, `Music\Eagles\Hotel California\03 - Hotel California - Demo.flac`}},
+		{"pink floyd wall", "Pink Floyd - The Wall [MP3]", []string{`Music\Pink Floyd\The Wall\01 - The Wall - In the Flesh.mp3`, `Music\Pink Floyd\The Wall\02 - The Wall - The Thin Ice.mp3`, `Music\Pink Floyd\The Wall\03 - The Wall - Mother.mp3`}},
+		{"bach brandenburg", "Bach - Brandenburg Concertos [FLAC]", []string{`Music\Bach\Brandenburg Concertos\01 - Concerto No 1 - Allegro.flac`, `Music\Bach\Brandenburg Concertos\02 - Concerto No 1 - Adagio.flac`, `Music\Bach\Brandenburg Concertos\03 - Concerto No 1 - Menuetto.flac`}},
+		{"private collection album", "Private Collection - Album [MP3]", []string{`Music\Private Collection\Album\01 x.mp3`}},
+		{"daft punk homework", "Daft Punk - Homework [MP3]", []string{`Music\Daft Punk - Discography (1990-2020) [FLAC]\1997 - Homework\01 - Daftendirekt.mp3`}},
+		{"daft punk homework", "Daft Punk - Homework [MP3]", []string{`Music\Daft Punk - The Discography\Homework\01 - Daftendirekt.mp3`}},
+		{"daft punk homework", "Daft Punk - Homework [MP3]", []string{`Music\Daft Punk - Complete Discography [FLAC]\Homework\01 - Daftendirekt.mp3`}},
+	}
+	for _, c := range cases {
+		if got := nameOf(t, c.query, c.paths...); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.paths[0], got, c.want)
+		}
+	}
+}
+
+func TestASubtitleWordInTheSearchDoesNotCostTheFolderArtist(t *testing.T) {
+	paths := []string{`Music\Eagles\Greatest Hits\Hotel California - Live.flac`}
+	for i := 0; i < 45; i++ {
+		paths = append(paths, `Music\Eagles\Greatest Hits\`+string(rune('a'+i%26))+string(rune('a'+i/26))+` filler.flac`)
+	}
+	got := nameOf(t, "eagles hotel california live", paths...)
+	if !strings.Contains(got, "Eagles") || !strings.Contains(got, "Hotel California") {
+		t.Errorf("artist and title must both be in the name: %q", got)
+	}
+}
