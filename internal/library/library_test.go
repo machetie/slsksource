@@ -65,6 +65,7 @@ func TestStoreRemembersAcrossRestartsAndForgetsOldReleases(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s := NewStore(p)
 	s.Add([]Release{{ID: "old", Name: "Old", At: now.Add(-20 * 24 * time.Hour)}, {ID: "new", Name: "New", At: now}}, now)
+	s.Flush() // the state file is written in the background; Flush writes it now
 	if _, ok := s.Get("old"); ok {
 		t.Error("a release unused for 20 days is forgotten")
 	}

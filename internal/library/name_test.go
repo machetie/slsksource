@@ -221,6 +221,7 @@ func TestAnOldStateFileWithoutTheNewFieldsStillLoads(t *testing.T) {
 		t.Fatalf("old release: %+v %t", r, ok)
 	}
 	s.Add([]Release{{ID: "n", At: time.Now(), Files: []File{{Path: "a", Remote: "a", Size: 1, Length: 200, BitRate: 320}}}}, time.Now())
+	s.Flush() // the state file is written in the background; Flush writes it now
 	if g, _ := NewStore(p).Get("n"); g.Files[0].Length != 200 || g.Files[0].BitRate != 320 {
 		t.Errorf("new fields survive a restart: %+v", g)
 	}

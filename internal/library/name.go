@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -37,11 +39,45 @@ func Normalize(q string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// Words are the normalized words of s, each once.
+// stroke maps the letters that do not decompose to the letters they are read as.
+var stroke = strings.NewReplacer("ø", "o", "đ", "d", "ł", "l", "ß", "ss", "æ", "ae", "œ", "oe", "þ", "th", "ð", "d", "ı", "i", "ħ", "h")
+
+// Fold is s lower case, in one Unicode form, with accents taken off Latin letters
+// (ö is o, é is e) and the stroke and ligature letters read as their plain
+// spelling (ø is o, ß is ss, æ is ae). Other scripts are only normalised: Thai
+// vowel marks, Japanese voicing marks and Cyrillic stay as they are. It is for
+// comparing, never for showing a name.
+func Fold(s string) string {
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return strings.ToLower(s)
+	}
+	var b strings.Builder
+	latin := false
+	for _, r := range norm.NFD.String(strings.ToLower(s)) {
+		if latin && unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		latin = unicode.Is(unicode.Latin, r)
+		b.WriteRune(r)
+	}
+	return stroke.Replace(norm.NFC.String(b.String()))
+}
+
+// words is s as words for matching: folded, then normalized.
+func words(s string) string { return Normalize(Fold(s)) }
+
+// Words are the folded, normalized words of s, each once.
 func Words(s string) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, w := range strings.Fields(Normalize(s)) {
+	for _, w := range strings.Fields(words(s)) {
 		if !seen[w] {
 			seen[w] = true
 			out = append(out, w)
@@ -151,7 +187,7 @@ func commonArtist(files []File) string {
 	for _, f := range files {
 		base := strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
 		if a, _, ok := fileArtist(base); ok {
-			k := Normalize(a)
+			k := words(a)
 			counts[k]++
 			if shown[k] == "" {
 				shown[k] = a
@@ -183,7 +219,7 @@ func pathArtist(above, lower []string, limit int, qw []string) string {
 		}
 	}
 	if len(qw) > 0 {
-		hit := func(s string) bool { return anyWord(newWordSet(Normalize(s)), qw) }
+		hit := func(s string) bool { return anyWord(newWordSet(words(s)), qw) }
 		anyHit := false
 		// Only the folders above are compared with each other: an album-only query
 		// ("hotel california") matches the album folder and must not cost the artist
@@ -221,7 +257,7 @@ func pathArtist(above, lower []string, limit int, qw []string) string {
 var shelfWord = regexp.MustCompile(`(?i)[\s_.-]*[\[(]?\b((the|complete|full)\s+)?(discography|discografia|diskografie|complete works)\b[\])]?(\s*[\[(][^\])]*[\])]|\s*(19|20)\d\d\s*-\s*(19|20)\d\d)*[\s_.-]*$`)
 
 func containsNorm(whole, part string) bool {
-	return strings.Contains(" "+Normalize(whole)+" ", " "+Normalize(part)+" ")
+	return strings.Contains(" "+words(whole)+" ", " "+words(part)+" ")
 }
 
 // nameFor reads like a release name: "Artist - Album [FLAC]". byFile is set
@@ -240,10 +276,37 @@ func nameFor(r *Release, qw []string, byFile *File) string {
 	} else {
 		name = albumName(r, parts, qw)
 	}
-	if !formatWord.MatchString(name) {
-		name += " [" + formatTag(r) + "]"
+	return withFormat(name, r)
+}
+
+// withFormat puts the format the files really have at the end of a name. A name that
+// already says a format of the same kind (lossless or lossy) is left as it is; one that
+// says the other kind, "Album [FLAC]" over MP3 files, loses its format tag.
+func withFormat(name string, r *Release) string {
+	words := formatWord.FindAllString(name, -1)
+	contradicts := false
+	for _, w := range words {
+		if losslessWord(w) != r.Lossless {
+			contradicts = true
+		}
 	}
-	return name
+	if len(words) > 0 && !contradicts {
+		return name
+	}
+	if contradicts {
+		if t := strings.TrimSpace(formatGroup.ReplaceAllString(name, " ")); t != "" {
+			name = tidy(t)
+		}
+	}
+	return name + " [" + formatTag(r) + "]"
+}
+
+func losslessWord(w string) bool {
+	switch strings.ToLower(w) {
+	case "flac", "wav", "alac", "ape", "lossless":
+		return true
+	}
+	return false
 }
 
 func albumName(r *Release, parts []string, qw []string) string {
@@ -251,7 +314,7 @@ func albumName(r *Release, parts []string, qw []string) string {
 	if leaf == "" {
 		leaf = strings.TrimSpace(parts[len(parts)-1])
 	}
-	hit := func(s string) bool { return len(qw) > 0 && anyWord(newWordSet(Normalize(s)), qw) }
+	hit := func(s string) bool { return len(qw) > 0 && anyWord(newWordSet(words(s)), qw) }
 	// What the folders above say. "Artist - Album" folders already say it; without a query
 	// to check a folder above against, trust the leaf.
 	leafSaysBoth := strings.Contains(leaf, " - ")
@@ -303,9 +366,9 @@ func fileName(parts []string, qw []string, f File) string {
 	// That holds only when no folder above is itself what was asked for: in "Eagles" a file
 	// "Hotel California - Live" is a title with a subtitle, however the search was worded.
 	artist := pathArtist(above, []string{title}, 4, qw)
-	folderAsked := artist != "" && len(qw) > 0 && anyWord(newWordSet(Normalize(artist)), qw)
+	folderAsked := artist != "" && len(qw) > 0 && anyWord(newWordSet(words(artist)), qw)
 	if a, t, ok := fileArtist(base); ok && len(qw) > 0 && !folderAsked &&
-		anyWord(newWordSet(Normalize(a)), qw) && anyWord(newWordSet(Normalize(t)), qw) {
+		anyWord(newWordSet(words(a)), qw) && anyWord(newWordSet(words(t)), qw) {
 		return a + " - " + t
 	}
 	// Otherwise the folders first; the file's own "Artist - Title" only when they show no
