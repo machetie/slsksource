@@ -276,15 +276,45 @@ func albumName(r *Release, parts []string, qw []string) string {
 		if !leafSaysBoth {
 			artist = fromFiles
 		}
-	case fromFiles != "" && len(r.Files) >= 3 && (len(qw) == 0 || (hit(fromFiles) && !hit(fromPath))):
+	case fromFiles != "" && len(r.Files) >= 3 && (len(qw) == 0 || (hit(fromFiles) && !hit(fromPath) && restNamesTheWork(qw, fromFiles, leaf, r.Files))):
 		// The folder above is a shelf ("Misc"); three files or more name the artist asked
-		// for (or, with no search text to judge by, simply agree).
+		// for (or, with no search text to judge by, simply agree). With a search text the
+		// files' first segment is the artist only when the search has more to say than that
+		// segment and the rest is found in the album folder or the titles: "hotel california"
+		// alone, matching "Hotel California - Live" three times under "Eagles", is a title.
 		artist = fromFiles
 	}
 	if artist == "" || containsNorm(leaf, artist) {
 		return leaf
 	}
 	return artist + " - " + leaf
+}
+
+// restNamesTheWork: the search has words that first (the files' shared first segment) does
+// not have, and one of them is in the album folder or in what follows first in a file name.
+// Then first is who was asked for and the rest is what of theirs; otherwise first may just
+// as well be a title that was searched for on its own.
+func restNamesTheWork(qw []string, first, leaf string, files []File) bool {
+	fw := newWordSet(Normalize(first))
+	var rest []string
+	for _, w := range qw {
+		if !hasWord(fw, w) {
+			rest = append(rest, w)
+		}
+	}
+	if len(rest) == 0 {
+		return false
+	}
+	if anyWord(newWordSet(Normalize(leaf)), rest) {
+		return true
+	}
+	for _, f := range files {
+		base := strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
+		if _, t, ok := fileArtist(base); ok && anyWord(newWordSet(Normalize(t)), rest) {
+			return true
+		}
+	}
+	return false
 }
 
 func fileName(parts []string, qw []string, f File) string {

@@ -303,3 +303,38 @@ func TestASubtitleWordInTheSearchDoesNotCostTheFolderArtist(t *testing.T) {
 		t.Errorf("artist and title must both be in the name: %q", got)
 	}
 }
+
+func TestATitleSearchedOnItsOwnDoesNotReplaceTheFolderArtist(t *testing.T) {
+	// Three files share a first segment that is a title; the search is that title alone.
+	d := `Music\Eagles\Greatest Hits\`
+	r := one(t, "hotel california", d+"01 - Hotel California - Live.flac", d+"02 - Hotel California - Studio.flac", d+"03 - Hotel California - Demo.flac")
+	if r.Name != "Eagles - Greatest Hits [FLAC]" {
+		t.Errorf("%q", r.Name)
+	}
+	d = `Music\Beethoven\Collection\`
+	r = one(t, "symphony no 5", d+"01 - Symphony No 5 - I Allegro.flac", d+"02 - Symphony No 5 - II Andante.flac", d+"03 - Symphony No 5 - III Scherzo.flac")
+	if r.Name != "Beethoven - Collection [FLAC]" {
+		t.Errorf("%q", r.Name)
+	}
+	// A shelf folder above, and a search that names the artist and the album: the files decide.
+	d = `Music\Misc\Great Album\`
+	r = one(t, "cool artist great album", d+"01 - Cool Artist - One.flac", d+"02 - Cool Artist - Two.flac", d+"03 - Cool Artist - Three.flac")
+	if r.Name != "Cool Artist - Great Album [FLAC]" {
+		t.Errorf("%q", r.Name)
+	}
+	// ... or the artist and a track.
+	r = one(t, "cool artist three", d+"01 - Cool Artist - One.flac", d+"02 - Cool Artist - Two.flac", d+"03 - Cool Artist - Three.flac")
+	if r.Name != "Cool Artist - Great Album [FLAC]" {
+		t.Errorf("%q", r.Name)
+	}
+}
+
+// Compilation folders: "Various Artists" above an album is a shelf, not an artist. The name
+// is the album alone, by design: the Music plugin does not check the lead for compilations.
+func TestVariousArtistsFolderIsLeftOutOfTheName(t *testing.T) {
+	d := `Music\Various Artists\Now 50\`
+	r := one(t, "now 50", d+"01 - Somebody - Song.flac", d+"02 - Another - Tune.flac", d+"03 - Third - Thing.flac")
+	if r.Name != "Now 50 [FLAC]" {
+		t.Errorf("%q", r.Name)
+	}
+}
