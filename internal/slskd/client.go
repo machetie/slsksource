@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrBusy is slskd refusing a request because too many came at once.
@@ -43,7 +44,11 @@ var ErrNotEnqueued = errors.New("slskd enqueued nothing")
 func said(raw []byte) string {
 	t := strings.Join(strings.Fields(strings.Trim(string(raw), "\" \t\r\n")), " ")
 	if len(t) > 160 {
-		t = t[:160]
+		cut := 160
+		for cut > 0 && !utf8.RuneStart(t[cut]) { // never cut a character in two
+			cut--
+		}
+		t = t[:cut]
 	}
 	if t == "" {
 		return ""
