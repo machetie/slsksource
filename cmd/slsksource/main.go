@@ -70,6 +70,12 @@ func main() {
 		Store:        releases,
 		LosslessOnly: func() bool { s, _ := store.Get(); return s.LosslessOnly },
 		MaxResults:   func() int { s, _ := store.Get(); return s.MaxResults },
+		FirstAnswer:  proc.FirstAnswer,
+		Wait:         proc.SearchWait,
+		Quiet:        proc.SearchQuiet,
+		Fresh:        proc.CacheTTL,
+		Budget:       proc.SearchBudget,
+		Window:       proc.BudgetWindow,
 	}
 	player := &serve.Server{
 		Daemon: func() serve.Daemon {

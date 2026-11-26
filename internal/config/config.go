@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Process struct {
@@ -19,6 +20,16 @@ type Process struct {
 	TLSCert  string
 	TLSKey   string
 	StateDir string
+
+	// Search timing and budget (SLSKSOURCE_FIRST_ANSWER, _SEARCH_WAIT, _SEARCH_QUIET,
+	// _CACHE_TTL, _SEARCH_WINDOW take a duration such as "2.5s" or plain seconds;
+	// _SEARCH_BUDGET a count). 0 means the default of the search package.
+	FirstAnswer  time.Duration
+	SearchWait   time.Duration
+	SearchQuiet  time.Duration
+	CacheTTL     time.Duration
+	SearchBudget int
+	BudgetWindow time.Duration
 }
 
 func LoadProcess() Process {
@@ -27,7 +38,37 @@ func LoadProcess() Process {
 		TLSCert:  env("SLSKSOURCE_TLS_CERT", ""),
 		TLSKey:   env("SLSKSOURCE_TLS_KEY", ""),
 		StateDir: env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
+
+		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER"),
+		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT"),
+		SearchQuiet:  envDuration("SLSKSOURCE_SEARCH_QUIET"),
+		CacheTTL:     envDuration("SLSKSOURCE_CACHE_TTL"),
+		SearchBudget: envInt("SLSKSOURCE_SEARCH_BUDGET"),
+		BudgetWindow: envDuration("SLSKSOURCE_SEARCH_WINDOW"),
 	}
+}
+
+// envDuration reads a duration ("2.5s", "2m") or a number of seconds; 0 when
+// unset or not understood, which selects the default.
+func envDuration(k string) time.Duration {
+	v := env(k, "")
+	if v == "" {
+		return 0
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+		return time.Duration(f * float64(time.Second))
+	}
+	return 0
+}
+
+func envInt(k string) int {
+	if n, err := strconv.Atoi(env(k, "")); err == nil && n > 0 {
+		return n
+	}
+	return 0
 }
 
 // Settings are the owner-editable settings (keys match settings.schema.json).

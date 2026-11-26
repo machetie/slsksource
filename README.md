@@ -18,11 +18,16 @@ manifest URL over HTTPS.
 
 ## How a play goes
 
-1. Ether calls `GET /ether/search?query=...&category=3000`. SlskSource runs one
-   Soulseek search, waits for slskd to call it complete (a few seconds), and answers
-   with the folders that hold audio files. The same query within 30 minutes is
-   answered from memory. Background searches (`purpose=warmup` and the like) are
-   answered with nothing and never reach Soulseek.
+1. Ether calls `GET /ether/search?query=...&category=3000`. SlskSource runs up to
+   three Soulseek searches side by side (the query as typed or as plain words, a
+   wider one without edition words, one without bracketed text and "feat." credits)
+   and answers with the folders that hold audio files, named "Artist - Album [FORMAT]".
+   Ether waits about 3 s, so the answer is whatever has arrived after 2.5 s; the
+   search goes on in the background and the same query asked again (within 2
+   minutes) is answered from the same growing result, never by a second search.
+   When the query names a track, a large or loose folder is cut down to the files
+   that match it. Background searches (`purpose=warmup` and the like) are answered
+   with nothing and never reach Soulseek.
 2. `GET /ether/files/{id}` lists a release's files.
 3. `GET /ether/open/{id}?fileIndex=N` asks slskd for the file and answers a
    `/play/{id}/N` address at once.
@@ -34,6 +39,23 @@ manifest URL over HTTPS.
 Entered in Ether under Plugins > SlskSource: the slskd address and API key, slskd's
 downloads and incomplete folders, whether to answer with lossless releases only, and
 how many releases to answer a search with.
+
+## Search timing and budget
+
+Set in the service's environment (a duration such as `2.5s` or `2m`, or plain
+seconds). Unset means the default.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SLSKSOURCE_FIRST_ANSWER` | `2.5s` | How long a request waits before it answers with what has arrived. |
+| `SLSKSOURCE_SEARCH_WAIT` | `6s` | How long one Soulseek search runs at most (it goes on after the first answer). |
+| `SLSKSOURCE_SEARCH_QUIET` | `5s` | Quiet time without a new response before slskd calls a search complete. |
+| `SLSKSOURCE_CACHE_TTL` | `2m` | How long a query's result is reused. |
+| `SLSKSOURCE_SEARCH_BUDGET` | `24` | Searches sent to slskd per window; the network bans heavy searchers. |
+| `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of the budget. |
+
+Only searches that reach slskd count against the budget; answers from the cache are
+free. A search slskd refuses (429) or cannot be reached for is given back.
 
 ## Build and test
 
