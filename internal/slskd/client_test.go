@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func serverAnswering(t *testing.T, code int, body string) *Client {
@@ -58,5 +60,115 @@ func TestErrorsCarryTheReasonAndTheKind(t *testing.T) {
 	long := serverAnswering(t, 500, strings.Repeat("x", 5000)).Download(context.Background(), "u", "a", 1)
 	if len(long.Error()) > 300 {
 		t.Errorf("error text is %d bytes", len(long.Error()))
+	}
+}
+
+// recorder is a fake slskd that answers by method and remembers what it saw.
+type recorder struct {
+	mu    sync.Mutex
+	seen  []string
+	post  func(w http.ResponseWriter, r *http.Request)
+	other func(w http.ResponseWriter, r *http.Request)
+}
+
+func (f *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.seen = append(f.seen, r.Method)
+	f.mu.Unlock()
+	if r.Method == http.MethodPost && f.post != nil {
+		f.post(w, r)
+		return
+	}
+	if f.other != nil {
+		f.other(w, r)
+		return
+	}
+	w.WriteHeader(200)
+}
+
+func (f *recorder) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, m := range f.seen {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+func TestASearchWhosePostFailedIsNotStartedWhateverTheStatus(t *testing.T) {
+	for _, c := range []struct {
+		code int
+		kind error
+	}{{409, ErrNotConnected}, {500, nil}, {400, nil}} {
+		f := &recorder{post: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(c.code) }}
+		srv := httptest.NewServer(f)
+		_, err := New(srv.URL, "k").Search(context.Background(), "x", time.Second, 10)
+		srv.Close()
+		if !errors.Is(err, ErrNotStarted) {
+			t.Errorf("%d: %v is not ErrNotStarted", c.code, err)
+		}
+		if c.kind != nil && !errors.Is(err, c.kind) {
+			t.Errorf("%d: the cause stays reachable: %v", c.code, err)
+		}
+	}
+	// A server that is not there at all.
+	srv := httptest.NewServer(http.NotFoundHandler())
+	c := New(srv.URL, "k")
+	srv.Close()
+	if _, err := c.Search(context.Background(), "x", time.Second, 10); !errors.Is(err, ErrNotStarted) || !errors.Is(err, ErrUnreachable) {
+		t.Errorf("refused connection: %v", err)
+	}
+}
+
+func TestASearchSlskdAcceptedIsNeverNotStarted(t *testing.T) {
+	f := &recorder{other: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(429)
+			return
+		}
+		w.WriteHeader(200)
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	_, err := New(srv.URL, "k").Search(context.Background(), "x", time.Second, 10)
+	if err == nil || errors.Is(err, ErrNotStarted) {
+		t.Errorf("a failure after the POST was accepted: %v", err)
+	}
+	if f.count(http.MethodPost) != 1 {
+		t.Errorf("one POST: %d", f.count(http.MethodPost))
+	}
+}
+
+func TestAPostThatTimesOutIsNotClaimedNotStartedAndTheSearchIsDeleted(t *testing.T) {
+	f := &recorder{post: func(w http.ResponseWriter, r *http.Request) { time.Sleep(300 * time.Millisecond); w.WriteHeader(200) }}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	_, err := New(srv.URL, "k").Search(ctx, "x", time.Second, 10)
+	if err == nil || errors.Is(err, ErrNotStarted) {
+		t.Errorf("slskd may be running it, so it is not 'not started': %v", err)
+	}
+	for i := 0; i < 100 && f.count(http.MethodDelete) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if f.count(http.MethodDelete) != 1 || f.count(http.MethodPut) != 1 {
+		t.Errorf("the search is stopped and deleted: %v", f.seen)
+	}
+}
+
+func TestA429OnPostIsRetriedAndStillNotStartedWhenItKeeps(t *testing.T) {
+	f := &recorder{post: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(429) }}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	_, err := New(srv.URL, "k").Search(context.Background(), "x", time.Second, 10)
+	if !errors.Is(err, ErrNotStarted) || !errors.Is(err, ErrBusy) {
+		t.Errorf("%v", err)
+	}
+	if f.count(http.MethodPost) != 4 {
+		t.Errorf("1 try and 3 retries: %d", f.count(http.MethodPost))
 	}
 }
