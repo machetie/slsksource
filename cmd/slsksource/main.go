@@ -268,6 +268,7 @@ func main() {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sctx)
+		releases.Flush() // the store writes in the background: do not lose the last releases
 	}()
 	var err error
 	if proc.TLSCert != "" && proc.TLSKey != "" {
