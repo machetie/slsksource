@@ -42,8 +42,8 @@ func squash(s string) string {
 
 // FindFile runs one extra Soulseek search for a file whose known uploaders
 // have all failed, and returns other users offering the same file: the same
-// name (ignoring track number and punctuation), the same extension and a size
-// within 1 %. Best first: the exact size, a free upload slot, the faster
+// name (ignoring track number and punctuation), the same extension and the same
+// size in bytes. Best first: a free upload slot, the faster
 // upload. The search is paid from the same budget as every other; with the
 // budget spent it returns ErrTooManySearches and searches nothing.
 func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy, error) {
@@ -86,7 +86,8 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 			if diff < 0 {
 				diff = -diff
 			}
-			if diff*100 > f.Size {
+			// Only the very same bytes: the stream may already be under way and its length is promised.
+			if diff != 0 {
 				continue
 			}
 			c := cand{

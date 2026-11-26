@@ -61,8 +61,8 @@ func TestFindFileTakesSameNameSameExtensionAndSizeWithinOnePercentBestFirst(t *t
 			t.Errorf("%s: the file keeps the name Ether knows: %q", c.User, c.File.Path)
 		}
 	}
-	if len(users) != 3 || users[0] != "fast" || users[1] != "queued" || users[2] != "slow" {
-		t.Errorf("exact size first, then free slot and speed: %v", users)
+	if len(users) != 2 || users[0] != "fast" || users[1] != "queued" {
+		t.Errorf("only the same size in bytes, free slot first: %v", users)
 	}
 	if len(d.texts) != 1 || d.texts[0] != "fade to black" {
 		t.Errorf("one search for the name as words: %q", d.texts)
