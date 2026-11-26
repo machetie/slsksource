@@ -93,11 +93,11 @@ func TestYearAndCataloguePrefixesAndUnderscores(t *testing.T) {
 func TestArtistFromFileNames(t *testing.T) {
 	d := `Music\Misc\Some Album\`
 	r := one(t, "", d+"01 - Band Name - First.flac", d+"02 - Band Name - Second.flac", d+"03 - Band Name - Third.flac")
-	if r.Name != "Band Name - Some Album [FLAC]" {
+	if r.Name != "Misc - Band Name - Some Album [FLAC]" {
 		t.Errorf("NN - Artist - Title: %q", r.Name)
 	}
 	r = one(t, "", d+"Band Name - First.mp3", d+"Band Name - Second.mp3", d+"Other - Third.mp3")
-	if r.Name != "Band Name - Some Album [MP3]" {
+	if r.Name != "Misc - Band Name - Some Album [MP3]" {
 		t.Errorf("most files: %q", r.Name)
 	}
 	r = one(t, "", d+"01 First.mp3", d+"02 Second.mp3")
@@ -304,27 +304,39 @@ func TestASubtitleWordInTheSearchDoesNotCostTheFolderArtist(t *testing.T) {
 	}
 }
 
-func TestATitleSearchedOnItsOwnDoesNotReplaceTheFolderArtist(t *testing.T) {
-	// Three files share a first segment that is a title; the search is that title alone.
-	d := `Music\Eagles\Greatest Hits\`
-	r := one(t, "hotel california", d+"01 - Hotel California - Live.flac", d+"02 - Hotel California - Studio.flac", d+"03 - Hotel California - Demo.flac")
-	if r.Name != "Eagles - Greatest Hits [FLAC]" {
-		t.Errorf("%q", r.Name)
+func TestFilesNeverReplaceAFolderArtist(t *testing.T) {
+	eagles := `Music\Eagles\Greatest Hits\`
+	files := func(d, first string, n int) []string {
+		var out []string
+		for i := 1; i <= n; i++ {
+			out = append(out, fmt.Sprintf("%s%02d - %s - Part %d.flac", d, i, first, i))
+		}
+		return out
 	}
-	d = `Music\Beethoven\Collection\`
-	r = one(t, "symphony no 5", d+"01 - Symphony No 5 - I Allegro.flac", d+"02 - Symphony No 5 - II Andante.flac", d+"03 - Symphony No 5 - III Scherzo.flac")
-	if r.Name != "Beethoven - Collection [FLAC]" {
-		t.Errorf("%q", r.Name)
+	for _, n := range []int{3, 4, 10} {
+		for q, want := range map[string]string{
+			"":                               "Eagles - Hotel California - Greatest Hits [FLAC]",
+			"eagles hotel california":        "Eagles - Greatest Hits [FLAC]",
+			"eagles greatest hits":           "Eagles - Greatest Hits [FLAC]",
+			"greatest hits":                  "Eagles - Greatest Hits [FLAC]",
+			"hotel california":               "Eagles - Hotel California - Greatest Hits [FLAC]",
+			"hotel california part":          "Eagles - Hotel California - Greatest Hits [FLAC]",
+			"hotel california greatest hits": "Eagles - Hotel California - Greatest Hits [FLAC]",
+		} {
+			if r := one(t, q, files(eagles, "Hotel California", n)...); r.Name != want {
+				t.Errorf("%d files, query %q: %q, want %q", n, q, r.Name, want)
+			}
+		}
 	}
-	// A shelf folder above, and a search that names the artist and the album: the files decide.
-	d = `Music\Misc\Great Album\`
-	r = one(t, "cool artist great album", d+"01 - Cool Artist - One.flac", d+"02 - Cool Artist - Two.flac", d+"03 - Cool Artist - Three.flac")
-	if r.Name != "Cool Artist - Great Album [FLAC]" {
-		t.Errorf("%q", r.Name)
+	// A shelf folder above: the artist the files name is kept next to it, whatever else is asked.
+	misc := `Misc\Discovery\`
+	for _, q := range []string{"daft punk", "daft punk discovery", "daft punk part"} {
+		if r := one(t, q, files(misc, "Daft Punk", 5)...); r.Name != "Misc - Daft Punk - Discovery [FLAC]" {
+			t.Errorf("query %q: %q", q, r.Name)
+		}
 	}
-	// ... or the artist and a track.
-	r = one(t, "cool artist three", d+"01 - Cool Artist - One.flac", d+"02 - Cool Artist - Two.flac", d+"03 - Cool Artist - Three.flac")
-	if r.Name != "Cool Artist - Great Album [FLAC]" {
+	// The files repeat the folder artist: said once.
+	if r := one(t, "hotel california", files(`Music\Eagles\Hotel California\`, "Eagles", 4)...); r.Name != "Eagles - Hotel California [FLAC]" {
 		t.Errorf("%q", r.Name)
 	}
 }
