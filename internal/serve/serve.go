@@ -99,8 +99,12 @@ type play struct {
 	// none is asked twice in a pass.
 	tried map[string]bool
 	// seen is the bytes slskd last reported for each user's transfer of this
-	// file: a cooling file revives only when that number moves.
+	// file.
 	seen map[string]int64
+	// looked is the same number as the looks made during the present
+	// cool-down found it: the file revives only when it rises between two of
+	// them, so a record that froze just before the file cooled does not count.
+	looked map[string]int64
 
 	// bad is when each user last failed to deliver this file; for badFor the
 	// next attempt starts with someone else.
@@ -125,6 +129,10 @@ type play struct {
 	// asking is set while slskd is being asked for sources[idx]: until it has
 	// answered, its transfer records are an earlier attempt's and say nothing.
 	asking bool
+	// unsure marks an attempt whose request to slskd was cut short (the
+	// listener left, or slskd took too long to answer): slskd may have taken
+	// it. It stands like any other, and is settled by slskd's record.
+	unsure bool
 	// why is the latest failure of a source in this pass.
 	why string
 	// revivedAt is when slskd's records were last read to see whether a
@@ -142,6 +150,13 @@ const (
 	pruneEvery = time.Minute
 
 	busyTries = 4
+
+	// restartAfter is how old an attempt may grow before a request looks at
+	// it again: slskd is asked anew only if it no longer has the transfer.
+	restartAfter = 10 * time.Minute
+	// unsureFor is how long an attempt cut short is left alone before slskd's
+	// record settles whether it exists.
+	unsureFor = 5 * time.Second
 
 	// endedPrefix opens the failure text of a transfer slskd ended; the
 	// transfer's state follows it.
@@ -203,7 +218,7 @@ func (p *play) choose(now time.Time) bool {
 // exhaust ends a pass in which no source delivered: the file cools down for
 // longer each time. The caller holds mu.
 func (s *Server) exhaust(p *play, why string) time.Duration {
-	p.failed, p.started, p.baseSize = why, time.Time{}, noBase
+	p.failed, p.started, p.baseSize, p.looked = why, time.Time{}, noBase, nil
 	p.failures++
 	p.tried, p.why = nil, ""
 	d := coolDuration(p.failures, why)
@@ -449,12 +464,17 @@ func (s *Server) revive(ctx context.Context, user string, f library.File) bool {
 		if err != nil || !ok {
 			continue
 		}
+		size := s.partialSize(src) // what is on disk now is not yet this revival's doing
 		s.mu.Lock()
 		p := s.state(user, f)
-		prev, seen := p.seen[src.User]
+		prev, seen := p.looked[src.User]
 		// Two looks with the count risen: a record seen for the first time
 		// may be a stuck one.
 		moving := inProgress(tr) && seen && tr.BytesTransferred > prev
+		if p.looked == nil {
+			p.looked = map[string]int64{}
+		}
+		p.looked[src.User] = tr.BytesTransferred
 		if p.seen == nil {
 			p.seen = map[string]int64{}
 		}
@@ -466,7 +486,7 @@ func (s *Server) revive(ctx context.Context, user string, f library.File) bool {
 				}
 			}
 			p.coolUntil, p.coolReason, p.failed = time.Time{}, "", ""
-			p.started, p.baseSize, p.tried, p.why, p.asking = s.clock(), -1, nil, "", false
+			p.started, p.baseSize, p.tried, p.why, p.asking, p.unsure = s.clock(), size, nil, "", false, false
 			log.Printf("slsksource: %s from %s is arriving after all (%d bytes); cool-down ended", path.Base(f.Path), src.User, tr.BytesTransferred)
 			s.mu.Unlock()
 			return true
@@ -517,7 +537,7 @@ func (s *Server) download(ctx context.Context, src Source) error {
 		if try > 0 {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return err // still "busy": slskd took nothing
 			case <-time.After(wait):
 			}
 		}
@@ -533,11 +553,52 @@ func (s *Server) download(ctx context.Context, src Source) error {
 // being asked for it, and the size its partial file had when it was asked
 // (-1: none). The three are read together: another request may move the play
 // to the next source at any moment.
-func (s *Server) attempt(user string, f library.File) (src Source, asking bool, base int64) {
+//
+// none is true when slskd has not been asked for the source at all: nothing
+// is under way, so there is nothing to wait for and nobody to blame.
+func (s *Server) attempt(user string, f library.File) (src Source, asking, none bool, base int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
-	return p.sources[p.idx], p.asking, p.baseSize
+	return p.sources[p.idx], p.asking, p.started.IsZero() && !p.asking, p.baseSize
+}
+
+// timedOut is a request that ended by time rather than by an answer.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+}
+
+// standing looks in slskd's records (the uploader is not contacted) for a
+// transfer of src that is still under way: queued, requested or moving.
+// known is false when slskd could not be read.
+func (s *Server) standing(ctx context.Context, src Source) (alive, known bool) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote)
+	if err != nil {
+		return false, false
+	}
+	return ok && !tr.Done(), true
+}
+
+// ask sends the download request for the source in use. Should the daemon
+// panic, the attempt is taken back so that no reader waits on it for ever.
+func (s *Server) ask(ctx context.Context, user string, f library.File, src Source) error {
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		s.mu.Lock()
+		if p := s.state(user, f); p.sources[p.idx] == src && p.asking {
+			p.asking, p.started = false, time.Time{}
+		}
+		s.mu.Unlock()
+	}()
+	err := s.download(ctx, src)
+	done = true
+	return err
 }
 
 // finished is any source's finished download of the file.
@@ -579,9 +640,59 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			}
 			return &CoolingError{Reason: reason}
 		}
-		if !p.started.IsZero() && now.Sub(p.started) < 10*time.Minute {
+		if p.asking {
 			s.mu.Unlock()
-			return nil
+			return nil // another request is asking slskd right now
+		}
+		if !p.started.IsZero() {
+			// An attempt stands. It is left alone unless it was cut short and
+			// is due to be settled, or has grown old.
+			src, since, age := p.sources[p.idx], p.started, now.Sub(p.started)
+			settle, old := p.unsure && age >= unsureFor, age >= restartAfter
+			s.mu.Unlock()
+			if !settle && !old {
+				return nil
+			}
+			alive, known := s.standing(ctx, src)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.mu.Lock()
+			p = s.state(user, f)
+			if p.sources[p.idx] != src || p.started != since || p.asking {
+				s.mu.Unlock()
+				continue // another request dealt with it meanwhile
+			}
+			switch {
+			case alive:
+				// slskd has it queued or moving: asking again would only
+				// send the user a second request for the same file.
+				p.unsure = false
+				if old {
+					p.started = now
+				}
+				s.mu.Unlock()
+				return nil
+			case !known:
+				s.mu.Unlock()
+				return nil // slskd cannot be read: nothing is learned, nobody asked
+			case settle:
+				// The request most likely reached slskd and came to nothing:
+				// the user counts as asked, and is not asked again in this pass.
+				s.mu.Unlock()
+				why := "slskd has no transfer under way for it"
+				if !s.next(ctx, user, f, src, why) {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return errors.New(why)
+				}
+				continue
+			default: // old and gone: start over
+				p.started, p.unsure = time.Time{}, false
+				s.mu.Unlock()
+				continue
+			}
 		}
 		if !p.choose(now) { // every source failed in this pass already
 			why := p.why
@@ -594,36 +705,52 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			return errors.New(why)
 		}
 		src := p.sources[p.idx]
-		p.started, p.failed, p.asking = now, "", true
-		p.baseSize = s.partialSize(src)
+		p.started, p.failed, p.asking, p.unsure, p.baseSize = now, "", true, false, noBase
 		s.mu.Unlock()
-		err := s.download(ctx, src)
+		// Readers wait while asking is set, so the directory can be read
+		// without the lock.
+		base := s.partialSize(src)
+		s.mu.Lock()
+		if p = s.state(user, f); p.sources[p.idx] == src && p.asking {
+			p.baseSize = base
+		}
+		s.mu.Unlock()
+		err := s.ask(ctx, user, f, src)
 		s.mu.Lock()
 		p = s.state(user, f)
-		mine := p.sources[p.idx] == src
+		mine := p.sources[p.idx] == src && p.asking
 		if mine {
 			p.asking = false
 		}
-		if err == nil {
+		cut := ctx.Err() != nil || timedOut(err)
+		switch {
+		case err == nil:
+			if mine {
+				p.started = s.clock() // the wait for the first byte starts at slskd's answer
+			}
 			s.mu.Unlock()
 			log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, src.File.Size)
 			return nil
-		}
-		if ctx.Err() != nil {
-			// The listener went away while slskd was being asked. That says
-			// nothing about this user, but slskd may have taken the request:
-			// the attempt stands, and whoever asks next waits on it and judges
-			// it by slskd's record instead of asking the user a second time.
-			s.mu.Unlock()
-			return ctx.Err()
-		}
-		if errors.Is(err, slskd.ErrBusy) || errors.Is(err, slskd.ErrUnreachable) || errors.Is(err, slskd.ErrNotConnected) {
-			// slskd's own state, nothing the user did: nobody is marked bad
-			// and nothing cools down.
+		case errors.Is(err, slskd.ErrBusy), !cut && (errors.Is(err, slskd.ErrUnreachable) || errors.Is(err, slskd.ErrNotConnected)):
+			// slskd's own state, and it took nothing: the attempt never
+			// existed. Nobody is marked bad and nothing cools down.
 			if mine {
 				p.started = time.Time{}
 			}
 			s.mu.Unlock()
+			return err
+		case cut:
+			// The listener left, or slskd took too long, while it was being
+			// asked. That says nothing about this user, but slskd may have
+			// taken the request: the attempt stands, unsure, and is settled
+			// by slskd's record instead of by asking the user a second time.
+			if mine {
+				p.started, p.unsure = s.clock(), true
+			}
+			s.mu.Unlock()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return err
 		}
 		s.mu.Unlock()
@@ -656,8 +783,8 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 	// cancelled takes back the marks made against from: the listener leaving
 	// says nothing about the user. The caller holds mu.
 	cancelled := func(p *play) {
-		if !marked {
-			return
+		if !marked || p.sources[p.idx] != from {
+			return // nothing to take back, or the play has moved on to another user
 		}
 		if hadBad {
 			p.bad[from.User] = prevBad
@@ -692,7 +819,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		}
 		p.bad[from.User] = now
 		p.tried[from.User] = true
-		p.why, p.asking = why, false
+		p.why, p.asking, p.unsure = why, false, false
 		if p.choose(now) {
 			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
@@ -948,7 +1075,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		src, asking, base := s.attempt(user, f)
+		src, asking, none, base := s.attempt(user, f)
 		p, complete := s.finished(user, f)
 		if !complete {
 			p, _ = s.partial(src.User, src.File)
@@ -984,11 +1111,27 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		}
 		if asking {
 			// slskd has not answered for this source yet: its records are an
-			// earlier attempt's, and nothing can have arrived. Wait for it.
+			// earlier attempt's, and nothing can have arrived. Wait for it,
+			// within the time an open may take.
+			if pos == start && time.Since(begin) > s.openLimit() {
+				return fmt.Errorf("slskd did not answer in %s", s.openLimit())
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(s.poll()):
+			}
+			continue
+		}
+		if none {
+			// Nothing is under way: the request that asked slskd failed on
+			// slskd's side, or the play has just moved to another source.
+			// There is nobody to blame; ask (again), and answer as it goes.
+			if err := s.Start(ctx, user, f); err != nil {
+				return err
+			}
+			if pos == start && time.Since(begin) > s.openLimit() {
+				return fmt.Errorf("no download could be started in %s", s.openLimit())
 			}
 			continue
 		}

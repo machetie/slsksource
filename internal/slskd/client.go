@@ -156,6 +156,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if out == nil || len(raw) == 0 {
 		return nil
 	}
+	if keep, ok := out.(*json.RawMessage); ok {
+		*keep = append((*keep)[:0], raw...) // the caller reads it, whatever it is
+		return nil
+	}
 	return json.Unmarshal(raw, out)
 }
 
