@@ -282,7 +282,7 @@ func albumName(r *Release, parts []string, qw []string) string {
 		if !leafSaysBoth {
 			artist = fromFiles
 		}
-	case fromFiles != "" && len(r.Files) >= 3 && !containsNorm(fromPath, fromFiles) && (len(qw) == 0 || (hit(fromFiles) && !hit(fromPath))):
+	case fromFiles != "" && !containsNorm(fromPath, fromFiles) && (len(qw) == 0 || (hit(fromFiles) && !hit(fromPath))):
 		artist = fromPath + " - " + fromFiles
 	}
 	if artist == "" || containsNorm(leaf, artist) {

@@ -232,7 +232,7 @@ func TestAnOldStateFileWithoutTheNewFieldsStillLoads(t *testing.T) {
 func TestATitleWithASubtitleIsNotTakenForTheArtist(t *testing.T) {
 	cases := []struct{ query, file, want string }{
 		{"hotel california", `Music\Eagles\Hotel California\01 - Hotel California - Live.flac`, "Eagles - Hotel California [FLAC]"},
-		{"hotel california", `Music\Eagles\Greatest\01 - Hotel California - Live.flac`, "Eagles - Greatest [FLAC]"},
+		{"hotel california", `Music\Eagles\Greatest\01 - Hotel California - Live.flac`, "Eagles - Hotel California - Greatest [FLAC]"},
 		{"daft punk", `Music\Daft Punk\Homework\01 - Daftendirekt - Intro.mp3`, "Daft Punk - Homework [MP3]"},
 		{"the dark side", `Music\Pink Floyd - The Dark Side of the Moon\01 - Speak to Me - Breathe.flac`, "Pink Floyd - The Dark Side of the Moon [FLAC]"},
 	}
@@ -347,6 +347,23 @@ func TestVariousArtistsFolderIsLeftOutOfTheName(t *testing.T) {
 	d := `Music\Various Artists\Now 50\`
 	r := one(t, "now 50", d+"01 - Somebody - Song.flac", d+"02 - Another - Tune.flac", d+"03 - Third - Thing.flac")
 	if r.Name != "Now 50 [FLAC]" {
+		t.Errorf("%q", r.Name)
+	}
+}
+
+func TestOneOrTwoFilesUnderAShelfFolderKeepTheArtistTheyName(t *testing.T) {
+	d := `@@u\Music\Misc\Discovery\`
+	a, b := d+"01 - Daft Punk - One More Time.flac", d+"02 - Daft Punk - Aerodynamic.flac"
+	for _, q := range []string{"daft punk", "daft punk discovery", ""} {
+		if r := one(t, q, a, b); r.Name != "Misc - Daft Punk - Discovery [FLAC]" {
+			t.Errorf("two files, query %q: %q", q, r.Name)
+		}
+	}
+	if r := one(t, "daft punk one", a); !strings.Contains(r.Name, "Daft Punk") {
+		t.Errorf("one file: %q", r.Name)
+	}
+	e := `Music\Eagles\Greatest Hits\`
+	if r := one(t, "hotel california", e+"01 - Hotel California - Live.flac", e+"02 - Hotel California - Demo.flac"); !strings.Contains(r.Name, "Eagles") {
 		t.Errorf("%q", r.Name)
 	}
 }
