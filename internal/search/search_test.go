@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,7 +31,7 @@ func (f *fakeDaemon) Search(ctx context.Context, text string, quiet time.Duratio
 func newSearcher(t *testing.T, d *fakeDaemon) *Searcher {
 	return &Searcher{
 		Daemon: func() (Daemon, bool) { return d, true },
-		Store:  library.NewStore(filepath.Join(t.TempDir(), "r.json")),
+		Store:  library.NewStore(""),
 	}
 }
 
@@ -142,7 +141,7 @@ func TestTheSearchBudgetIsNotOverspentAndAnAnswerIsNeverLongerThanTheLimit(t *te
 	d := &manyDaemon{}
 	s := &Searcher{
 		Daemon:     func() (Daemon, bool) { return d, true },
-		Store:      library.NewStore(filepath.Join(t.TempDir(), "r.json")),
+		Store:      library.NewStore(""),
 		MaxResults: func() int { return 30 },
 		Budget:     3,
 	}

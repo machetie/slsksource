@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +46,7 @@ func (s *scripted) count() int {
 func scriptedSearcher(t *testing.T, d Daemon) *Searcher {
 	return &Searcher{
 		Daemon: func() (Daemon, bool) { return d, true },
-		Store:  library.NewStore(filepath.Join(t.TempDir(), "r.json")),
+		Store:  library.NewStore(""),
 	}
 }
 
