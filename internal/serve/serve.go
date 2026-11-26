@@ -874,9 +874,10 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 				s.mu.Unlock()
 				return true // from delivered while the search ran
 			case ctx.Err() != nil:
-				// The listener left while searching: the search told nothing,
-				// so it may run again soon, and the next request ends the pass.
-				p.rescuedAt = s.clock().Add(30*time.Second - rescueEvery)
+				// The listener left while searching: the search told nothing.
+				// A request still waiting on it takes the search over; if
+				// there is none, the next request ends the pass.
+				p.rescuedAt = time.Time{}
 				p.started = time.Time{}
 				s.mu.Unlock()
 				return false

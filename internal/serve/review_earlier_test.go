@@ -60,6 +60,7 @@ func TestZDPrev2EmptyPartialSilent(t *testing.T) {
 // finding 3: previous attempt's terminal record while this Download is still being answered.
 func TestZDPrev3StaleRecordRace(t *testing.T) {
 	s, f, _, _, _ := tsetup(t)
+	s.Stall = 10 * time.Second // well clear of the requests' 600 ms, on a loaded machine too
 	f.tr = func(u string) (slskd.Transfer, bool, error) {
 		return slskd.Transfer{State: "Completed, Rejected", RequestedAt: "2025-01-01T00:00:00Z"}, true, nil
 	}
