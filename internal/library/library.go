@@ -7,13 +7,10 @@ package library
 import (
 	"crypto/sha1"
 	"encoding/base32"
-	"encoding/json"
-	"os"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/machetie/slsksource/internal/slskd"
@@ -57,10 +54,13 @@ func (r *Release) has(remote string) bool {
 }
 
 var (
-	audioExt   = map[string]bool{".flac": true, ".mp3": true, ".m4a": true, ".ogg": true, ".opus": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true}
-	lossless   = map[string]bool{".flac": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true}
-	discDir    = regexp.MustCompile(`(?i)^(cd|disc|disk|dvd|vinyl|side)[\s._-]*[0-9a-d]{1,2}$`)
-	formatWord = regexp.MustCompile(`(?i)\b(flac|mp3|aac|m4a|ogg|opus|wav|alac|ape|lossless|320|v0)\b`)
+	// .m4a counts as lossy: ALAC cannot be told from AAC by name.
+	audioExt = map[string]bool{".flac": true, ".mp3": true, ".m4a": true, ".aac": true, ".ogg": true, ".opus": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true, ".dsf": true, ".dff": true, ".tta": true, ".tak": true}
+	lossless = map[string]bool{".flac": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true, ".dsf": true, ".dff": true, ".tta": true, ".tak": true}
+	discDir  = regexp.MustCompile(`(?i)^(cd|disc|disk|dvd|vinyl|side)[\s._-]*[0-9a-d]{1,2}$`)
+	// A word that names a format, and a bracketed group of nothing but such words.
+	formatWord  = regexp.MustCompile(`(?i)\b(flac|mp3|aac|m4a|ogg|opus|wav|alac|ape|lossless|320|v0)\b`)
+	formatGroup = regexp.MustCompile(`(?i)\s*[\[(]\s*((flac|mp3|aac|m4a|ogg|opus|wav|alac|ape|lossless|320|v0)\b[\s,/+&-]*)+[\])]\s*`)
 )
 
 const (
@@ -70,6 +70,11 @@ const (
 	maxFiles = 200
 	// The most files a release cut down to the query's files holds.
 	maxTrimmed = 40
+	// The most a long upload queue costs. A file named after the query earns at least 150,
+	// the best unrelated release (fast, free, lossless) about 78: a long queue must never
+	// sink a match below a stranger. A free lossy copy still beats a queued lossless one,
+	// whose bonus is 30 against 20 for the free slot and the queue it waits in.
+	maxQueuePenalty = 40.0
 )
 
 func splitRemote(p string) []string {
@@ -113,6 +118,7 @@ type folder struct {
 // whose names match the query is cut down to those files (see trim).
 func Build(responses []slskd.Response, o Options) []Release {
 	qw := Words(o.Query)
+	// Folder names are compared without regard to case; the first spelling seen is kept.
 	type key struct{ user, dir string }
 	byKey := map[key]*folder{}
 	var order []key
@@ -135,17 +141,18 @@ func Build(responses []slskd.Response, o Options) []Release {
 				rel = dirParts[len(dirParts)-1] + "/" + name
 				dirParts = dirParts[:len(dirParts)-1]
 			}
-			k := key{r.Username, strings.Join(dirParts, "\\")}
+			spelled := strings.Join(dirParts, "\\")
+			k := key{r.Username, strings.ToLower(spelled)}
 			fo := byKey[k]
 			if fo == nil {
-				fo = &folder{user: r.Username, dir: k.dir}
+				fo = &folder{user: r.Username, dir: spelled}
 				// A fast, free uploader first; a queue or a slow line last.
 				// Capped: a peer that reports an absurd speed must not outrank a better match.
 				fo.speed = min(float64(r.UploadSpeed)/1e6, 25)
 				if r.HasFreeUploadSlot {
 					fo.speed += 20
 				}
-				fo.speed -= float64(r.QueueLength) * 0.5
+				fo.speed -= min(float64(max(r.QueueLength, 0))*0.5, maxQueuePenalty)
 				byKey[k] = fo
 				order = append(order, k)
 			}
@@ -183,8 +190,8 @@ func Build(responses []slskd.Response, o Options) []Release {
 // finish makes the release of one folder: marks the files the query is about,
 // cuts the folder down when it is a dump, names and scores it.
 func finish(fo *folder, qw []string, now time.Time) Release {
-	sort.SliceStable(fo.items, func(i, j int) bool { return fo.items[i].Path < fo.items[j].Path })
-	dirWords := newWordSet(Normalize(fo.dir))
+	sort.SliceStable(fo.items, func(i, j int) bool { return naturalLess(fo.items[i].Path, fo.items[j].Path) })
+	dirWords := newWordSet(words(fo.dir))
 	var rest []string // query words the folder path does not carry
 	for _, w := range qw {
 		if !hasWord(dirWords, w) {
@@ -198,7 +205,7 @@ func finish(fo *folder, qw []string, now time.Time) Release {
 		if len(qw) == 0 {
 			break
 		}
-		base := newWordSet(Normalize(strings.TrimSuffix(path.Base(it.Path), it.ext)))
+		base := newWordSet(words(strings.TrimSuffix(path.Base(it.Path), it.ext)))
 		switch {
 		case allWords(base, qw):
 			it.level = 2
@@ -220,12 +227,12 @@ func finish(fo *folder, qw []string, now time.Time) Release {
 		cut = false
 	}
 	rls := &Release{User: fo.user, Dir: fo.dir, At: now, score: fo.speed}
-	best, plausibleFiles, specific := 0, 0, 0
+	best, plausibleFiles, specific, nLossless := 0, 0, 0, 0
 	for _, it := range items {
 		rls.Files = append(rls.Files, it.File)
 		rls.Size += it.Size
 		if lossless[it.ext] {
-			rls.Lossless = true
+			nLossless++
 		}
 		if it.BitDepth >= 24 {
 			rls.score += 0.001 // only to keep a 24-bit copy ahead of an equal 16-bit one
@@ -238,6 +245,8 @@ func finish(fo *folder, qw []string, now time.Time) Release {
 			specific++
 		}
 	}
+	// Lossless when most of the files are, so one bonus track does not make a folder of MP3s so.
+	rls.Lossless = nLossless*2 > len(items)
 	if cut {
 		var names []string
 		for _, f := range rls.Files {
@@ -356,10 +365,20 @@ func releaseID(user, dir string) string {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))[:24]
 }
 
+// formatTag is the format most files have, among the lossless ones when the release
+// counts as lossless and among the lossy ones when it does not, so tag and verdict agree.
 func formatTag(r *Release) string {
 	count := map[string]int{}
 	for _, f := range r.Files {
-		count[strings.ToLower(path.Ext(f.Path))]++
+		e := strings.ToLower(path.Ext(f.Path))
+		if lossless[e] == r.Lossless {
+			count[e]++
+		}
+	}
+	if len(count) == 0 {
+		for _, f := range r.Files {
+			count[strings.ToLower(path.Ext(f.Path))]++
+		}
 	}
 	best, n := "", 0
 	for e, c := range count {
@@ -372,118 +391,50 @@ func formatTag(r *Release) string {
 		return "FLAC"
 	case ".mp3":
 		return "MP3"
-	case ".m4a":
+	case ".m4a", ".aac":
 		return "AAC"
 	}
 	return strings.ToUpper(strings.TrimPrefix(best, "."))
 }
 
-// Store remembers releases by id.
-type Store struct {
-	mu   sync.Mutex
-	path string
-	byID map[string]Release
-	// Keep is how long an unused release is remembered.
-	Keep time.Duration
-}
-
-func NewStore(statePath string) *Store {
-	s := &Store{path: statePath, byID: map[string]Release{}, Keep: 14 * 24 * time.Hour}
-	if b, err := os.ReadFile(statePath); err == nil {
-		var list []Release
-		if json.Unmarshal(b, &list) == nil {
-			for _, r := range list {
-				s.byID[r.ID] = r
+// naturalLess orders names with digit runs as numbers, ignoring case:
+// "Disc 2" before "Disc 10", "9 x" before "10 x".
+func naturalLess(a, b string) bool {
+	la, lb := strings.ToLower(a), strings.ToLower(b)
+	i, j := 0, 0
+	for i < len(la) && j < len(lb) {
+		ca, cb := la[i], lb[j]
+		if isDigit(ca) && isDigit(cb) {
+			si := i
+			for i < len(la) && isDigit(la[i]) {
+				i++
 			}
-		}
-	}
-	return s
-}
-
-// Add remembers releases and writes the list to disk.
-func (s *Store) Add(list []Release, now time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, r := range list {
-		s.byID[r.ID] = r
-	}
-	for id, r := range s.byID {
-		if now.Sub(r.At) > s.Keep {
-			delete(s.byID, id)
-		}
-	}
-	all := make([]Release, 0, len(s.byID))
-	for _, r := range s.byID {
-		all = append(all, r)
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
-	b, err := json.Marshal(all)
-	if err != nil || s.path == "" {
-		return
-	}
-	tmp := s.path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, s.path)
-	}
-}
-
-func (s *Store) Get(id string) (Release, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.byID[id]
-	return r, ok
-}
-
-func (s *Store) Len() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.byID)
-}
-
-// Copy is one user's copy of a file.
-type Copy struct {
-	User string
-	File File
-}
-
-// Copies lists other users' copies of f among the remembered releases: the
-// same file name (letters and digits) and the same size, so the bytes are the
-// same file. At most limit, newest releases first.
-func (s *Store) Copies(user string, f File, limit int) []Copy {
-	want := squashName(f.Path)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rels := make([]Release, 0, len(s.byID))
-	for _, r := range s.byID {
-		if r.User != user {
-			rels = append(rels, r)
-		}
-	}
-	sort.Slice(rels, func(i, j int) bool {
-		if !rels[i].At.Equal(rels[j].At) {
-			return rels[i].At.After(rels[j].At)
-		}
-		return rels[i].ID < rels[j].ID
-	})
-	var out []Copy
-	seen := map[string]bool{}
-	for _, r := range rels {
-		if seen[r.User] {
+			sj := j
+			for j < len(lb) && isDigit(lb[j]) {
+				j++
+			}
+			na, nb := strings.TrimLeft(la[si:i], "0"), strings.TrimLeft(lb[sj:j], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
 			continue
 		}
-		for _, g := range r.Files {
-			if g.Size == f.Size && squashName(g.Path) == want {
-				out = append(out, Copy{User: r.User, File: g})
-				seen[r.User] = true
-				break
-			}
+		if ca != cb {
+			return ca < cb
 		}
-		if limit > 0 && len(out) >= limit {
-			break
-		}
+		i++
+		j++
 	}
-	return out
+	if len(la)-i != len(lb)-j {
+		return len(la)-i < len(lb)-j
+	}
+	return a < b
 }
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func squashName(p string) string {
 	base := p
