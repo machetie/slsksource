@@ -45,6 +45,14 @@ type Server struct {
 	// FirstByte is how long one source may take to deliver its first byte
 	// before the next is tried. Ether gives an open 30 s in all.
 	FirstByte time.Duration
+	// Rescue looks for more users with a file when every known one has failed:
+	// one extra Soulseek search, paid from the search budget. nil: none.
+	Rescue func(ctx context.Context, f library.File) ([]Source, error)
+	// RescueWait bounds that search (0: 7 s).
+	RescueWait time.Duration
+	// OpenLimit is how long one request waits for its first byte from all the
+	// sources together (0: 25 s; Ether gives an open about 30 s).
+	OpenLimit time.Duration
 
 	mu    sync.Mutex
 	plays map[string]*play // the file as first asked for -> where it is coming from
@@ -62,6 +70,58 @@ type play struct {
 	sources []Source
 	idx     int
 	started time.Time // when slskd was asked for sources[idx]; zero: not asked
+
+	// bad is when each user last failed to deliver this file; for badFor the
+	// next attempt starts with someone else.
+	bad map[string]time.Time
+	// failed is why the last attempt ended with no source left; "" while an
+	// attempt is under way or none has failed.
+	failed string
+	// rescuedAt is when the rescue search for this file last ran;
+	// rescuing is open while it runs.
+	rescuedAt time.Time
+	rescuing  chan struct{}
+}
+
+const (
+	badFor      = 10 * time.Minute
+	rescueEvery = 10 * time.Minute
+)
+
+// pick moves idx off a user who failed lately, to the next source that did
+// not (from the start when none is left ahead); all failed: the first.
+func (p *play) pick(now time.Time) {
+	good := func(i int) bool {
+		t, bad := p.bad[p.sources[i].User]
+		return !bad || now.Sub(t) >= badFor
+	}
+	for i := p.idx; i < len(p.sources); i++ {
+		if good(i) {
+			p.idx = i
+			return
+		}
+	}
+	for i := 0; i < p.idx; i++ {
+		if good(i) {
+			p.idx = i
+			return
+		}
+	}
+	p.idx = 0
+}
+
+func (s *Server) rescueWait() time.Duration {
+	if s.RescueWait > 0 {
+		return s.RescueWait
+	}
+	return 7 * time.Second
+}
+
+func (s *Server) openLimit() time.Duration {
+	if s.OpenLimit > 0 {
+		return s.OpenLimit
+	}
+	return 25 * time.Second
 }
 
 func (s *Server) firstByte() time.Duration {
@@ -223,54 +283,142 @@ func (s *Server) finished(user string, f library.File) (string, bool) {
 // Start makes sure the file is downloaded or being downloaded, from the user
 // asked for or, when slskd cannot reach that user, from the next one who has
 // the same file. It returns once a download is accepted; asking twice for the
-// same file starts one download.
+// same file starts one download. When no user is left it returns an error at
+// once.
 func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 	if _, ok := s.finished(user, f); ok {
 		return nil
 	}
-	for {
+	// Every pass either returns or moves to a user not tried yet, so the
+	// loop ends; the bound is a safeguard.
+	for tries := 0; tries < 16; tries++ {
 		s.mu.Lock()
 		p := s.state(user, f)
 		if !p.started.IsZero() && time.Since(p.started) < 10*time.Minute {
 			s.mu.Unlock()
 			return nil
 		}
+		p.pick(time.Now())
 		src := p.sources[p.idx]
-		p.started = time.Now()
+		p.started, p.failed = time.Now(), ""
 		s.mu.Unlock()
 		err := s.Daemon().Download(ctx, src.User, src.File.Remote, src.File.Size)
 		if err == nil {
 			log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, src.File.Size)
 			return nil
 		}
-		if !s.next(user, f, src, "slskd could not start it: "+err.Error()) {
-			return err
+		why := "slskd refused the transfer (" + err.Error() + ")"
+		if !s.next(ctx, user, f, src, why) {
+			return errors.New(why)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 	}
+	return errors.New("no source accepted the download")
 }
 
-// next gives up on from and moves the play to the following source. It
-// reports false when from was the last one; the play then starts over on a
-// later request.
-func (s *Server) next(user string, f library.File, from Source, why string) bool {
+// next gives up on from and moves the play to the following source. When from
+// was the last one it runs one rescue search for more users (once per file
+// per 10 minutes). It reports false when nobody is left; the play then fails
+// at once, and starts over, with someone other than from first, on a later
+// request.
+func (s *Server) next(ctx context.Context, user string, f library.File, from Source, why string) bool {
+	name := path.Base(f.Path)
+	for {
+		s.mu.Lock()
+		p := s.state(user, f)
+		if p.sources[p.idx] != from {
+			s.mu.Unlock()
+			return true // another reader already moved on
+		}
+		if p.bad == nil {
+			p.bad = map[string]time.Time{}
+		}
+		p.bad[from.User] = time.Now()
+		if p.idx+1 < len(p.sources) {
+			p.idx++
+			p.started = time.Time{}
+			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
+			s.mu.Unlock()
+			return true
+		}
+		if ch := p.rescuing; ch != nil { // another reader is searching
+			s.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return false
+			}
+		}
+		if s.Rescue != nil && time.Since(p.rescuedAt) >= rescueEvery {
+			ch := make(chan struct{})
+			p.rescuing, p.rescuedAt = ch, time.Now()
+			known := map[string]bool{}
+			for _, src := range p.sources {
+				known[src.User] = true
+			}
+			s.mu.Unlock()
+			rctx, cancel := context.WithTimeout(ctx, s.rescueWait())
+			found, err := s.Rescue(rctx, f)
+			cancel()
+			s.mu.Lock()
+			p.rescuing = nil
+			close(ch)
+			var added []Source
+			for _, src := range found {
+				if !known[src.User] {
+					known[src.User] = true
+					added = append(added, src)
+				}
+			}
+			switch {
+			case err != nil:
+				log.Printf("slsksource: %s: rescue search did not run: %v", name, err)
+			case len(added) == 0:
+				log.Printf("slsksource: %s: rescue search found no other user with it", name)
+			default:
+				log.Printf("slsksource: %s: rescue search found %d other users with it", name, len(added))
+			}
+			if len(added) > 0 && p.sources[p.idx] == from {
+				p.sources = append(p.sources, added...)
+				p.idx++
+				p.started = time.Time{}
+				log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
+				s.mu.Unlock()
+				return true
+			}
+		}
+		if p.failed == "" {
+			log.Printf("slsksource: %s from %s: %s; no other user has this file", name, from.User, why)
+		}
+		p.failed, p.started = why, time.Time{}
+		s.mu.Unlock()
+		return false
+	}
+}
+
+// markBad notes that from delivered nothing, so the next attempt starts with
+// someone else.
+func (s *Server) markBad(user string, f library.File, from Source) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
-	if p.sources[p.idx] != from {
-		return true // another reader already moved on
+	if p.bad == nil {
+		p.bad = map[string]time.Time{}
 	}
-	if p.idx+1 >= len(p.sources) {
-		log.Printf("slsksource: %s from %s: %s; no other user has this file", path.Base(f.Path), from.User, why)
-		p.idx, p.started = 0, time.Time{}
-		return false
+	p.bad[from.User] = time.Now()
+	if p.sources[p.idx] == from {
+		p.started = time.Time{}
 	}
-	p.idx++
-	p.started = time.Time{}
-	log.Printf("slsksource: %s from %s: %s; trying %s", path.Base(f.Path), from.User, why, p.sources[p.idx].User)
-	return true
+}
+
+// failure is why the last attempt for the file ended with no source left.
+func (s *Server) failure(user string, f library.File) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state(user, f).failed
 }
 
 var mimeByExt = map[string]string{
@@ -384,7 +532,8 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, start, end int64, out func([]byte) error) error {
 	pos := start
 	buf := make([]byte, 128<<10)
-	lastProgress := time.Now()
+	begin := time.Now()
+	lastProgress := begin
 	lastCheck := time.Time{}
 	for pos <= end {
 		if err := ctx.Err(); err != nil {
@@ -417,14 +566,21 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if complete {
 			return io.ErrUnexpectedEOF
 		}
+		if why := s.failure(user, f); why != "" {
+			return errors.New(why) // no source is left; nothing to wait for
+		}
+		if pos == start && time.Since(begin) > s.openLimit() {
+			s.markBad(user, f, src)
+			return fmt.Errorf("no source delivered a byte in %s", s.openLimit())
+		}
 		if time.Since(lastProgress) > s.stall() {
-			s.next(user, f, src, "stalled")
+			s.next(ctx, user, f, src, "stalled")
 			return fmt.Errorf("no new bytes for %s", s.stall())
 		}
 		// Is this source any use? slskd may have ended the transfer, or the
 		// user may have us in a queue with nothing on disk yet.
 		why := ""
-		if time.Since(lastCheck) > 2*time.Second {
+		if time.Since(lastCheck) > time.Second {
 			lastCheck = time.Now()
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote)
@@ -437,7 +593,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			why = fmt.Sprintf("nothing arrived in %s", s.firstByte())
 		}
 		if why != "" {
-			if !s.next(user, f, src, why) {
+			if !s.next(ctx, user, f, src, why) {
 				return errors.New(why)
 			}
 			if err := s.Start(ctx, user, f); err != nil {

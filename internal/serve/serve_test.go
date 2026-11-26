@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +29,10 @@ type fakeDaemon struct {
 	silent map[string]bool
 	asked  []string
 	onUser func(user string)
+	// states is the transfer state slskd reports per user (state: for the rest).
+	states map[string]string
+	// refuseAfter delays the refusal, as a slskd that takes a while to fail.
+	refuseAfter time.Duration
 }
 
 func (f *fakeDaemon) Download(ctx context.Context, user, filename string, size int64) error {
@@ -37,6 +43,7 @@ func (f *fakeDaemon) Download(ctx context.Context, user, filename string, size i
 	refused, silent := f.refuse[user], f.silent[user]
 	f.mu.Unlock()
 	if refused {
+		time.Sleep(f.refuseAfter)
 		return errors.New("slskd answered 500: failed to connect to user")
 	}
 	if silent {
@@ -53,7 +60,11 @@ func (f *fakeDaemon) Download(ctx context.Context, user, filename string, size i
 func (f *fakeDaemon) Transfer(ctx context.Context, user, filename string) (slskd.Transfer, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slskd.Transfer{Filename: filename, State: f.state}, f.state != "", nil
+	st := f.state
+	if v, ok := f.states[user]; ok {
+		st = v
+	}
+	return slskd.Transfer{Filename: filename, State: st}, st != "", nil
 }
 
 func setup(t *testing.T) (*Server, *fakeDaemon, string, string) {
@@ -214,5 +225,220 @@ func TestAnotherUsersCopyIsUsedWhenTheFirstCannotBeReachedOrNeverStarts(t *testi
 		if took > 2*time.Second {
 			t.Errorf("%s: the switch must come well inside Ether's 30 s: %s", mode, took)
 		}
+	}
+}
+
+// deliver makes the fake slskd write the file the way the second user's copy lands.
+func deliver(d *fakeDaemon, inc, down, user string) {
+	d.onUser = func(u string) {
+		if u != user {
+			return
+		}
+		dir := filepath.Join(inc, user, "share", "Metallica - Load")
+		_ = os.MkdirAll(dir, 0o755)
+		p := filepath.Join(dir, `03 Bitch (_Rough Mix_).flac`)
+		_ = os.WriteFile(p, content(), 0o644)
+		final := filepath.Join(down, "Metallica - Load")
+		_ = os.MkdirAll(final, 0o755)
+		_ = os.Rename(p, filepath.Join(final, `03 Bitch (_Rough Mix_).flac`))
+	}
+}
+
+func captureLog(t *testing.T) *strings.Builder {
+	var b strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return b.Write(p) }))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return &b
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
+
+func TestARefusedTransferForTheOnlyUploaderFailsAtOnceAndSaysWhy(t *testing.T) {
+	logs := captureLog(t)
+	s, d, _, _ := setup(t)
+	s.FirstByte = 5 * time.Second
+	d.refuse = map[string]bool{"peer": true}
+	started := time.Now()
+	resp, _ := get(t, s, "")
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if took := time.Since(started); took > time.Second {
+		t.Errorf("a refusal must not wait for the first-byte timer: %s", took)
+	}
+	line := ""
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, "refused the transfer") && strings.Contains(l, "from peer") {
+			line = l
+		}
+	}
+	for _, want := range []string{"Bitch", "from peer", "slskd refused the transfer (slskd answered 500", "no other user has this file"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("log line lacks %q: %q", want, line)
+		}
+	}
+}
+
+func TestAPlayArrivingWhileTheStartIsStillBeingRefusedFailsAtOnceToo(t *testing.T) {
+	// Ether's open starts the download in the background and its /play comes a
+	// moment later: the refusal lands while /play is already waiting.
+	s, d, _, _ := setup(t)
+	s.FirstByte = 5 * time.Second
+	s.Stall = 5 * time.Second
+	d.refuse = map[string]bool{"peer": true}
+	d.refuseAfter = 150 * time.Millisecond
+	errc := make(chan error, 1)
+	go func() { errc <- s.Start(context.Background(), "peer", track) }()
+	time.Sleep(30 * time.Millisecond)
+	started := time.Now()
+	resp, _ := get(t, s, "")
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if took := time.Since(started); took > time.Second {
+		t.Errorf("failed only after %s", took)
+	}
+	if err := <-errc; err == nil {
+		t.Error("the background start reports the refusal")
+	}
+}
+
+func TestARejectedTransferMovesToTheNextUserWithoutWaitingForTheFirstByteTimer(t *testing.T) {
+	s, d, down, inc := setup(t)
+	s.FirstByte = 5 * time.Second
+	second := library.File{Path: track.Path, Remote: `share\Metallica - Load\03 Bitch ("Rough Mix").flac`, Size: track.Size}
+	s.Alternates = func(string, library.File) []Source { return []Source{{User: "second", File: second}} }
+	d.states = map[string]string{"peer": "Completed, Rejected"}
+	deliver(d, inc, down, "second")
+	started := time.Now()
+	resp, body := get(t, s, "")
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, content()) {
+		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(body))
+	}
+	if took := time.Since(started); took > 1500*time.Millisecond {
+		t.Errorf("rejected: the next user is tried at once, took %s", took)
+	}
+	if len(d.asked) != 2 || d.asked[1] != "second" {
+		t.Errorf("asked %v", d.asked)
+	}
+	// The same, with nobody to go to: an immediate failure.
+	s2, d2, _, _ := setup(t)
+	s2.FirstByte = 5 * time.Second
+	d2.states = map[string]string{"peer": "Completed, Rejected"}
+	started = time.Now()
+	if resp, _ := get(t, s2, ""); resp.StatusCode != http.StatusBadGateway || time.Since(started) > 1500*time.Millisecond {
+		t.Errorf("a rejected only copy fails at once: %d after %s", resp.StatusCode, time.Since(started))
+	}
+}
+
+func TestWhenTheLastKnownUserFailsOneExtraSearchFindsAnother(t *testing.T) {
+	s, d, down, inc := setup(t)
+	s.FirstByte = 5 * time.Second
+	d.refuse = map[string]bool{"peer": true}
+	deliver(d, inc, down, "rescued")
+	var mu sync.Mutex
+	calls := 0
+	s.Rescue = func(ctx context.Context, f library.File) ([]Source, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		rf := library.File{Path: f.Path, Remote: `share\Metallica - Load\03 Bitch ("Rough Mix").flac`, Size: f.Size}
+		return []Source{{User: "peer", File: f}, {User: "rescued", File: rf}}, nil // the failed user is ignored
+	}
+	// The background start and /play both hit the failure: still one search.
+	errc := make(chan error, 1)
+	go func() { errc <- s.Start(context.Background(), "peer", track) }()
+	resp, body := get(t, s, "")
+	<-errc
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, content()) {
+		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(body))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Errorf("one rescue search, got %d", calls)
+	}
+	if got := strings.Join(d.asked, ","); !strings.HasPrefix(got, "peer") || !strings.Contains(got, "rescued") {
+		t.Errorf("asked %v", d.asked)
+	}
+}
+
+func TestTheRescueSearchRunsOncePerFileAndTenMinutesAndAFailedUserIsSkippedOnRetry(t *testing.T) {
+	logs := captureLog(t)
+	s, d, _, _ := setup(t)
+	s.FirstByte = 5 * time.Second
+	d.refuse = map[string]bool{"peer": true}
+	calls := 0
+	s.Rescue = func(ctx context.Context, f library.File) ([]Source, error) {
+		calls++
+		return nil, errors.New("too many Soulseek searches in a short while")
+	}
+	for i := 0; i < 2; i++ {
+		started := time.Now()
+		if resp, _ := get(t, s, ""); resp.StatusCode != http.StatusBadGateway || time.Since(started) > time.Second {
+			t.Fatalf("attempt %d: %d after %s", i, resp.StatusCode, time.Since(started))
+		}
+	}
+	if calls != 1 {
+		t.Errorf("one rescue search per file per 10 minutes, got %d", calls)
+	}
+	if !strings.Contains(logs.String(), "rescue search did not run: too many Soulseek searches") {
+		t.Errorf("the skipped search is logged: %s", logs.String())
+	}
+	// Ten minutes later it may search again.
+	s.mu.Lock()
+	for _, p := range s.plays {
+		p.rescuedAt = time.Now().Add(-11 * time.Minute)
+	}
+	s.mu.Unlock()
+	_, _ = get(t, s, "")
+	if calls != 2 {
+		t.Errorf("a new rescue after ten minutes, got %d", calls)
+	}
+}
+
+func TestARetryStartsWithADifferentUserThanTheOneThatFailed(t *testing.T) {
+	s, d, down, inc := setup(t)
+	s.FirstByte = 100 * time.Millisecond
+	s.OpenLimit = 150 * time.Millisecond
+	other := func(n string) library.File {
+		return library.File{Path: track.Path, Remote: `share\` + n + `\Metallica - Load\03 Bitch ("Rough Mix").flac`, Size: track.Size}
+	}
+	s.Alternates = func(string, library.File) []Source {
+		return []Source{{User: "second", File: other("b")}, {User: "third", File: other("c")}}
+	}
+	d.silent = map[string]bool{"peer": true, "second": true}
+	deliver(d, inc, down, "third")
+	started := time.Now()
+	resp, _ := get(t, s, "")
+	if resp.StatusCode != http.StatusBadGateway || time.Since(started) > time.Second {
+		t.Fatalf("the first open ends within its limit: %d after %s", resp.StatusCode, time.Since(started))
+	}
+	resp, body := get(t, s, "")
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, content()) {
+		t.Fatalf("retry: status %d, %d bytes", resp.StatusCode, len(body))
+	}
+	if got := strings.Join(d.asked, ","); got != "peer,second,third" {
+		t.Errorf("the retry goes straight to the third user, not back to a dead one: %s", got)
+	}
+}
+
+func TestAnOpenThatDeliversNothingFailsWithinItsLimit(t *testing.T) {
+	s, d, _, _ := setup(t)
+	s.FirstByte = time.Minute
+	s.Stall = time.Minute
+	s.OpenLimit = 200 * time.Millisecond
+	d.silent = map[string]bool{"peer": true}
+	started := time.Now()
+	resp, _ := get(t, s, "")
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if took := time.Since(started); took < 150*time.Millisecond || took > time.Second {
+		t.Errorf("took %s", took)
 	}
 }
