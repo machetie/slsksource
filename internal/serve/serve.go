@@ -1290,6 +1290,11 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			}
 		}
 		if why == "" && p == "" && s.clock().Sub(s.startedAt(user, f)) > s.firstByte() {
+			// Look again: slskd's answer above may have taken a while, and
+			// the first byte may have landed meanwhile.
+			if now, _ := s.partial(src.User, src.File); now != "" {
+				continue
+			}
 			why = fmt.Sprintf("nothing arrived in %s", s.firstByte())
 		}
 		if why != "" {
