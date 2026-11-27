@@ -155,8 +155,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		// carrying the Soulseek client's own words.
 		// (the body is that sentence and nothing before it: no name a user
 		// chose can stand in for it).
-		if resp.StatusCode == http.StatusInternalServerError &&
-			strings.HasPrefix(strings.TrimLeft(string(raw), "\" \t\r\n"), "The server connection must be connected and logged in") {
+		if resp.StatusCode == http.StatusInternalServerError && notLoggedIn(raw) {
 			return fmt.Errorf("slskd answered %d to %s %s%s: %w", resp.StatusCode, method, path, said(raw), ErrNotConnected)
 		}
 		return fmt.Errorf("slskd answered %d to %s %s%s", resp.StatusCode, method, path, said(raw))
@@ -354,4 +353,20 @@ func newID() string {
 	_, _ = rand.Read(b[:])
 	h := hex.EncodeToString(b[:])
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// notLoggedIn is whether a 500's body is the Soulseek client's "not logged
+// in" sentence: bare, quoted, or as the message of a JSON object.
+func notLoggedIn(raw []byte) bool {
+	text := strings.TrimLeft(string(raw), "\ufeff \t\r\n")
+	if strings.HasPrefix(text, "{") {
+		var body struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(text), &body) != nil {
+			return false
+		}
+		text = body.Message
+	}
+	return strings.HasPrefix(strings.TrimLeft(text, "\" \t\r\n"), "The server connection must be connected and logged in")
 }

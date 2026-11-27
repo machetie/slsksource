@@ -142,6 +142,9 @@ type play struct {
 	sizeUser string
 	sizeSeen int64
 	grewAt   time.Time
+	// askedAt is when slskd last answered for the source in use (wall
+	// clock): its silence is never counted from before that.
+	askedAt time.Time
 	// revivedAt is when slskd's records were last read to see whether a
 	// cooling file is arriving after all (wall clock; see reviveEvery).
 	revivedAt time.Time
@@ -523,7 +526,9 @@ func (s *Server) succeeded(user string, f library.File) {
 }
 
 // growth notes the size of src's arriving file as a request sees it, and
-// returns when it was last seen to grow (the first sight counts).
+// returns when it was last seen to change (the first sight counts, and so
+// does a file that starts again from nothing), or when the source was asked
+// if that is later.
 func (s *Server) growth(user string, f library.File, src Source, size int64) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -531,8 +536,11 @@ func (s *Server) growth(user string, f library.File, src Source, size int64) tim
 	// Wall time, like the Stall it is measured against.
 	if now := time.Now(); p.sizeUser != src.User {
 		p.sizeUser, p.sizeSeen, p.grewAt = src.User, size, now
-	} else if size > p.sizeSeen {
+	} else if size != p.sizeSeen {
 		p.sizeSeen, p.grewAt = size, now
+	}
+	if p.askedAt.After(p.grewAt) {
+		return p.askedAt
 	}
 	return p.grewAt
 }
@@ -692,7 +700,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 				// slskd has it queued or moving: asking again would only
 				// send the user a second request for the same file.
 				// Confirmed (or still alive): its waits count from now.
-				p.unsure, p.started = false, s.clock()
+				p.unsure, p.started, p.askedAt = false, s.clock(), time.Now()
 				s.mu.Unlock()
 				return nil
 			case !known:
@@ -759,7 +767,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 		switch {
 		case err == nil:
 			if mine {
-				p.started = s.clock() // the wait for the first byte starts at slskd's answer
+				p.started, p.askedAt = s.clock(), time.Now() // the wait for the first byte starts at slskd's answer
 			}
 			s.mu.Unlock()
 			log.Printf("slsksource: download started: %s from %s (%d bytes)", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, src.File.Size)
@@ -1129,18 +1137,26 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 	// The bytes slskd last reported for sawFrom's transfer, as this reader saw
 	// them: the count rising between two looks is this attempt delivering.
 	sawFrom, sawBytes := "", int64(-1)
+	var lastSrc Source
 	for pos <= end {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		src, asking, none, unsure, base := s.attempt(user, f)
+		if src != lastSrc {
+			// The play has moved to another source: what this request last
+			// read came from the one before, and says nothing about this one.
+			lastSrc, lastProgress = src, time.Now()
+		}
 		p, complete := s.finished(user, f)
 		if !complete {
 			p, _ = s.partial(src.User, src.File)
 		}
+		// When src's arriving file last changed, as seen by any request.
+		var grown time.Time
 		if p != "" && !complete {
 			if st, err := os.Stat(p); err == nil {
-				s.growth(user, f, src, st.Size())
+				grown = s.growth(user, f, src, st.Size())
 			}
 		}
 		if !counted && (complete || !asking && grew(p, base)) {
@@ -1242,7 +1258,13 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			s.next(ctx, user, f, src, why)
 			return errors.New(why)
 		}
-		if time.Since(lastProgress) > s.stall() {
+		// With bytes on disk the silence is the file's, not this request's:
+		// a request that has only just come and read them proves nothing.
+		silent := lastProgress
+		if !grown.IsZero() {
+			silent = grown
+		}
+		if time.Since(silent) > s.stall() {
 			s.next(ctx, user, f, src, "stalled")
 			return fmt.Errorf("no new bytes for %s", s.stall())
 		}
