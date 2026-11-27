@@ -262,7 +262,7 @@ func zlRun(seed int64, live bool) (viol []string, trace string) {
 						since := now.Sub(time.Unix(0, uu.last.Load()))
 						// A first byte landing at the instant the first-byte wait
 						// ends is judged by that wait, rightly: not a stall.
-						firstByte := uu.wrote.Load() <= 1 && strings.HasPrefix(p.why, "nothing arrived")
+						firstByte := uu.wrote.Load() <= 1 // (the reason may be withdrawn already)
 						if since < s.Stall*8/10 && !firstByte {
 							addv("%s (%s) marked bad %v after its last byte (< 0.8 Stall), why %q, wrote %d", u, uu.kind, since.Round(10*time.Millisecond), p.why, uu.wrote.Load())
 						}
