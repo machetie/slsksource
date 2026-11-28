@@ -168,8 +168,10 @@ func SameSong(f library.File, cand string, length int) bool {
 	}
 	// A song of the same name by somebody else: when f's folders name
 	// anything the file names do not (the artist, the album), cand must say
-	// one of those words somewhere.
-	if extra := folderWords(f.Remote, want); len(extra) > 0 {
+	// one of those words somewhere. Only for a name that is a bare title
+	// (a word or two): a longer one names its artist itself, and its folder
+	// may be a compilation's, which says nothing of the artist.
+	if extra := folderWords(f.Remote, want); len(want) <= 2 && len(extra) > 0 {
 		said := map[string]bool{}
 		for _, w := range library.Words(strings.NewReplacer(`\`, " ", "/", " ").Replace(cand)) {
 			said[w] = true

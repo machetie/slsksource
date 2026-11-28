@@ -10,7 +10,11 @@ func TestReviewSameSong(t *testing.T) {
 	f := func(remote string, l int) library.File {
 		return library.File{Path: "Alex Warren/Ordinary/01-alex_warren-ordinary_(wedding_version).flac", Remote: remote, Length: l}
 	}
-	type c struct{ name, want, cand string; wl, cl int; expect bool }
+	type c struct {
+		name, want, cand string
+		wl, cl           int
+		expect           bool
+	}
 	cases := []c{
 		{"same other fmt", `@@a\Alex Warren\Ordinary\01-alex_warren-ordinary_(wedding_version).flac`, `@@b\x\Alex Warren - Ordinary (Wedding Version).mp3`, 0, 0, true},
 		{"artist in folder", `@@a\Alex Warren\Ordinary\01 Ordinary (Wedding Version).flac`, `@@b\Alex Warren\Ordinary (Wedding Version).mp3`, 0, 0, true},
@@ -33,8 +37,17 @@ func TestReviewSameSong(t *testing.T) {
 		ff := library.File{Path: k.want[strings_last(k.want)+1:], Remote: k.want, Length: k.wl}
 		got := SameSong(ff, k.cand, k.cl)
 		t.Logf("%-45s got=%v expect=%v", k.name, got, k.expect)
-		if got != k.expect { t.Errorf("DIFF %s", k.name) }
+		if got != k.expect {
+			t.Errorf("DIFF %s", k.name)
+		}
 	}
 	_ = f
 }
-func strings_last(s string) int { for i := len(s)-1; i>=0; i-- { if s[i]=='\\' { return i } }; return -1 }
+func strings_last(s string) int {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '\\' {
+			return i
+		}
+	}
+	return -1
+}

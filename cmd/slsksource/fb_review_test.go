@@ -29,7 +29,7 @@ func (p *fake) Attempt(w http.ResponseWriter, r *http.Request, user string, f li
 	w.Write([]byte("bytes of " + user))
 	return true, nil
 }
-func (p *fake) Arrived(u string, f library.File) bool { return p.arrived[u] }
+func (p *fake) Arrived(u string, f library.File) bool           { return p.arrived[u] }
 func (p *fake) Cooling(u string, f library.File) (string, bool) { return "x", p.cool[u] }
 
 func TestReviewHotLoopOnFindError(t *testing.T) {
