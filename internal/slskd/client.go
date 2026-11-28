@@ -299,6 +299,19 @@ func (c *Client) Download(ctx context.Context, user, filename string, size int64
 		return nil
 	}
 	if len(out.Enqueued) == 0 {
+		// slskd passes over a file it already has queued or arriving from
+		// this user (it lists it under failed, as "already in progress",
+		// which 0.26.2 serialises as {}). That transfer is the attempt; the
+		// user was not asked twice. A real refusal leaves a completed record.
+		tr, ok, err := c.Transfer(ctx, user, filename)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil && ok && !tr.Done() {
+			return nil
+		}
+	}
+	if len(out.Enqueued) == 0 {
 		var why []byte
 		for _, f := range out.Failed {
 			why = append(append(why, f...), ' ')
