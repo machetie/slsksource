@@ -67,7 +67,7 @@ var unApostrophe = strings.NewReplacer("'", "", "\u2019", "", "\u2018", "", "\u0
 // "and", apostrophes fall away, case, accents and punctuation do not count and
 // digits stay ("UB40", "50 Cent").
 func tokensOf(s string) []string {
-	s = strings.ReplaceAll(unApostrophe.Replace(s), "&", " and ")
+	s = strings.NewReplacer("&", " and ", "+", " and ").Replace(unApostrophe.Replace(leet(s)))
 	return strings.Fields(library.Normalize(library.Fold(s)))
 }
 
@@ -83,6 +83,16 @@ func wordsOf(s string) []string {
 		}
 	}
 	return out
+}
+
+// coveredBy is covered with the sets of b and of the words around already made.
+func coveredBy(a []string, in, ctx map[string]bool) bool {
+	for _, w := range a {
+		if !in[w] && !ctx[w] {
+			return false
+		}
+	}
+	return true
 }
 
 // covered is whether every word of a that b lacks is said by around.
@@ -184,7 +194,7 @@ var (
 	numberNote   = regexp.MustCompile(`^((19|20)\d\d|\d{2,3}(kbps|k)?|\d+(st|nd|rd|th)|v0)$`)
 	versionNum   = regexp.MustCompile(`^v\d+$`)
 	spacedSplit  = regexp.MustCompile(`\s+[-–—]\s+`)
-	pieceSplit   = regexp.MustCompile(`\s+[-–—]\s+|[\[\]()]`)
+	pieceSplit   = regexp.MustCompile(`\s+[-–—]\s+|[\[\](),;]`)
 )
 
 // versionNotes are the notes of the paths that name a version, from their
@@ -227,6 +237,9 @@ func versionNotes(paths ...string) string {
 					plain = plain || onlyBracketed[w]
 					mixEdit = mixEdit || w == "mix" || w == "mixes" || w == "edit" || w == "edits"
 				}
+				if toks := tokensOf(piece); len(toks) > 0 && tailWord[toks[len(toks)-1]] {
+					seen["tail "+toks[len(toks)-1]] = true
+				}
 				if len(rest) > 1 && (verb || (plain && mixEdit)) {
 					seen[strings.Join(rest, " ")] = true
 				}
@@ -239,6 +252,19 @@ func versionNotes(paths ...string) string {
 	}
 	sort.Strings(out)
 	return strings.Join(out, "|")
+}
+
+// tailWord are words that make a folder another recording's when they end its
+// name or stand alone: "Album - Dub", "Album Reimagined", "Album Latino". In
+// the middle of a name they say nothing ("Piano Man").
+var tailWord = wordSet("dub reimagined redux remake spanish latino espanol karaoke tribute bootleg bootlegs acapella acappella lofi vip")
+
+func init() {
+	for w := range otherRecording {
+		if !onlyBracketed[w] {
+			tailWord[w] = true
+		}
+	}
 }
 
 func hasAny(ws []string, any ...string) bool {
@@ -292,18 +318,27 @@ func bracketNote(ws []string) (string, bool) {
 var genericWord = map[string]bool{}
 
 func init() {
-	for _, w := range strings.Fields("music musik musica mp3 mp3s flac lossless lossy album albums audio download downloads soulseek slsk complete share shared media library artist artists soundtrack soundtracks ost osts single singles ep compilation compilations various va new incoming hires web cd cdrip vinyl rip bit kbps khz the and of a an greatest hits best gold collection collections anthology essentials essential discography unknown misc miscellaneous unsorted other top") {
+	for _, w := range strings.Fields("music musik musica mp3 mp3s flac lossless lossy album albums audio download downloads soulseek slsk complete share shared media library artist artists soundtrack soundtracks ost osts single singles ep compilation compilations various va new incoming hires web cd cdrip vinyl rip bit kbps khz the and of a an greatest hits best gold collection collections anthology essentials essential discography unknown misc miscellaneous unsorted other top my folder temp tmp sorted finished archive backup songs tracks track bands torrents torrent itunes spotify youtube phone usb desktop documents hires hi res classics classic rock pop jazz blues soul funk rnb hip hop hiphop rap trap metal punk indie alternative folk country classical opera electronic electronica edm dance techno house trance dnb drum bass dubstep ambient reggae ska latin world gospel disco oldies kpop jpop hits") {
 		genericWord[w] = true
 	}
 }
 
-var discToken = regexp.MustCompile(`^(cd|disc|disk)\d*$`)
+var discToken = regexp.MustCompile(`^((cd|disc|disk)\d*|\d0s|(19|20)\d0s)$`)
 
 // genericPhrase is whether words name no artist: shelves, collections, "Best
 // of 2023", "Top 100 2023", "Various Artists", bare numbers.
 func genericPhrase(tok []string) bool {
 	if len(tok) == 1 && tok[0] == "artist" {
 		return false // a band may be called that; "Artists" is the shelf
+	}
+	if len(tok) > 1 {
+		letters := true
+		for _, w := range tok {
+			letters = letters && utf8.RuneCountInString(w) == 1 && strings.Trim(w, "0123456789") != ""
+		}
+		if letters {
+			return false // "R.E.M.", "N.W.A"
+		}
 	}
 	for _, w := range tok {
 		if genericWord[w] || discToken.MatchString(w) || strings.Trim(w, "0123456789") == "" || utf8.RuneCountInString(w) < 2 {
@@ -357,27 +392,63 @@ func ReleaseArtists(release string) []string {
 	return out
 }
 
-// artistPhrase is an artist as words. A leading "The" is optional on either
-// side, but only as a whole name: "The Band" is the folder "Band", never
-// "Band of Horses".
+// artistPhrase is an artist as words (tok) and as a key: the words with a
+// leading "The" and the words "and" and "n" left out, joined without spaces,
+// so "Guns N' Roses", "Guns & Roses" and "Guns and Roses", "AC/DC" and "AC-DC"
+// and "ACDC", "The Beatles" and "Beatles" are the same name.
 type artistPhrase struct {
-	tok  []string
-	the  bool
-	core []string
+	tok []string
+	key string
+}
+
+var (
+	// "!" and "$" between letters stand for the letter they imitate:
+	// "P!nk", "Ke$ha".
+	leetMid = regexp.MustCompile(`\p{L}[!$]\p{L}`)
+	yearTok = regexp.MustCompile(`^(19|20)\d\d$`)
+	// Words that join several artists in one name: "Adele & Foo", "Adele
+	// feat. Foo", "Adele x Foo".
+	listWord = wordSet("and feat featuring ft with x vs")
+	// Words of a shelf folder that holds one artist's whole work.
+	shelfTok = wordSet("discography discografia diskografie")
+)
+
+func leet(s string) string {
+	return leetMid.ReplaceAllStringFunc(s, func(m string) string {
+		r := []rune(m)
+		if r[1] == '!' {
+			r[1] = 'i'
+		} else {
+			r[1] = 's'
+		}
+		return string(r)
+	})
+}
+
+// keyOf is the key of a name's words.
+func keyOf(tok []string) string {
+	if len(tok) > 1 && tok[0] == "the" {
+		tok = tok[1:]
+	}
+	var b strings.Builder
+	for _, w := range tok {
+		if w != "and" && w != "n" {
+			b.WriteString(w)
+		}
+	}
+	return b.String()
 }
 
 func phrasesOf(artists []string) []artistPhrase {
 	var out []artistPhrase
 	for _, a := range artists {
-		tok := tokensOf(a)
+		tok := tokensOf(leet(a))
 		if genericPhrase(tok) {
 			continue
 		}
-		p := artistPhrase{tok: tok, core: tok}
-		if len(tok) > 1 && tok[0] == "the" {
-			p.the, p.core = true, tok[1:]
+		if k := keyOf(tok); k != "" {
+			out = append(out, artistPhrase{tok: tok, key: k})
 		}
-		out = append(out, p)
 	}
 	return out
 }
@@ -398,36 +469,67 @@ func indexOfRun(hay, needle []string) int {
 	return -1
 }
 
-// in is whether the artist is named by the words of one piece of a name.
-func (p artistPhrase) in(piece []string) bool {
-	if indexOfRun(piece, p.tok) >= 0 {
-		return true
+// unitKeysOf are the keys of the units one piece of a name (the words between
+// dashes and brackets) holds: the piece itself less a year at either end and
+// the shelf words of a discography, and the artists it lists ("Adele & Foo",
+// "Adele feat. Foo"). An artist must be a whole unit, never a part of one:
+// "Adele" is no unit of "Adele Piano Collection" or "8-bit Adele".
+func unitKeysOf(tok []string) []string {
+	for len(tok) > 1 && yearTok.MatchString(tok[0]) {
+		tok = tok[1:]
 	}
-	if p.the {
-		if len(piece) > 0 && len(piece) == len(p.core) && indexOfRun(piece, p.core) == 0 {
-			return true
-		}
+	for len(tok) > 1 && yearTok.MatchString(tok[len(tok)-1]) {
+		tok = tok[:len(tok)-1]
 	}
-	return false
-}
-
-func anyIn(ph []artistPhrase, piece []string) bool {
-	for _, p := range ph {
-		if p.in(piece) {
-			return true
-		}
+	var kept []string
+	shelf := false
+	for _, w := range tok {
+		shelf = shelf || shelfTok[w]
 	}
-	return false
-}
-
-// foldersName is whether a folder of the path names one of the artists.
-func foldersName(ph []artistPhrase, remote string) bool {
-	for _, part := range pathParts(remoteDir(remote)) {
-		if strings.HasPrefix(part, "@@") {
+	for _, w := range tok {
+		if shelfTok[w] || (shelf && (w == "complete" || w == "full" || w == "the")) {
 			continue
 		}
-		for _, piece := range pieceSplit.Split(part, -1) {
-			if anyIn(ph, tokensOf(piece)) {
+		kept = append(kept, w)
+	}
+	var keys []string
+	if k := keyOf(kept); k != "" {
+		keys = append(keys, k)
+	}
+	start := 0
+	for i := 0; i <= len(kept); i++ {
+		if i == len(kept) || listWord[kept[i]] {
+			if start > 0 || i < len(kept) {
+				if k := keyOf(kept[start:i]); k != "" {
+					keys = append(keys, k)
+				}
+			}
+			start = i + 1
+		}
+	}
+	return keys
+}
+
+// unitKeys are the keys of the units of a folder name or a whole text: each
+// piece (cut at spaced dashes, brackets and commas); a piece without spaces
+// is also cut at its dashes, as scene names are ("Adele-25-WEB-2015-GRP").
+func unitKeys(raw string) []string {
+	var keys []string
+	for _, piece := range pieceSplit.Split(leet(raw), -1) {
+		keys = append(keys, unitKeysOf(tokensOf(piece))...)
+		if !strings.ContainsAny(piece, " \t") && strings.Contains(piece, "-") {
+			for _, sub := range strings.Split(piece, "-") {
+				keys = append(keys, unitKeysOf(tokensOf(sub))...)
+			}
+		}
+	}
+	return keys
+}
+
+func anyKey(ph []artistPhrase, keys []string) bool {
+	for _, k := range keys {
+		for _, p := range ph {
+			if p.key == k {
 				return true
 			}
 		}
@@ -435,15 +537,31 @@ func foldersName(ph []artistPhrase, remote string) bool {
 	return false
 }
 
-// nameWithoutTitle is the file name of cand, as pieces of words (cut at
-// spaced dashes and brackets), with one occurrence of the title taken out:
-// what is left of the name is the artist's place. A self-titled song
-// ("Bad Company - Bad Company") therefore needs its artist said a second time.
+// foldersName is whether a folder of the path is, or has as a unit, one of
+// the artists.
+func foldersName(ph []artistPhrase, remote string) bool {
+	for _, part := range pathParts(remoteDir(remote)) {
+		if strings.HasPrefix(part, "@@") {
+			continue
+		}
+		if anyKey(ph, unitKeys(part)) {
+			return true
+		}
+	}
+	return false
+}
+
+// nameWithoutTitle is the file name of cand as pieces of words (cut at
+// spaced dashes, scene dashes, brackets and commas) with one occurrence of
+// the title taken out: what is left of the name is the artist's place. A
+// self-titled song ("Bad Company - Bad Company") therefore needs its artist
+// said a second time.
 func nameWithoutTitle(cand string, title []string) [][]string {
-	name := songName(cand)
+	name := leet(songName(cand))
 	if len(tokensOf(trackNo.ReplaceAllString(name, ""))) > 0 {
 		name = trackNo.ReplaceAllString(name, "")
 	}
+	name = strings.ReplaceAll(name, "_", " ")
 	var flat []string
 	var cut []bool // a piece starts at this word
 	for _, piece := range pieceSplit.Split(name, -1) {
@@ -497,14 +615,46 @@ func titleOf(ph []artistPhrase, f library.File) []string {
 	return title
 }
 
-// namedBy is whether cand names one of the artists: as a whole phrase in one
-// of its folders, or in its file name outside the title.
-func namedBy(ph []artistPhrase, f library.File, cand string) bool {
-	if foldersName(ph, cand) {
+// prepared is f's side of the comparison with a candidate, worked out once
+// for all the candidates of a search.
+type prepared struct {
+	ph      []artistPhrase
+	f       library.File
+	want    []string
+	wantSet map[string]bool
+	kinds   string
+	notes   string
+	title   []string
+	dirWord map[string]bool
+}
+
+// prepare is nil when no artist is known.
+func prepare(artists []string, f library.File) *prepared {
+	ph := phrasesOf(artists)
+	if len(ph) == 0 {
+		return nil
+	}
+	p := &prepared{ph: ph, f: f, want: wordsOf(songStem(f.Path)), wantSet: map[string]bool{}, dirWord: map[string]bool{}}
+	for _, w := range p.want {
+		p.wantSet[w] = true
+	}
+	for _, w := range wordsOf(remoteDir(f.Remote)) {
+		p.dirWord[w] = true
+	}
+	p.kinds = kinds(f.Remote, f.Path)
+	p.notes = versionNotes(f.Remote, f.Path)
+	p.title = titleOf(ph, f)
+	return p
+}
+
+// namedBy is whether cand names one of the artists: as a whole unit of one of
+// its folders, or of its file name outside the title.
+func (p *prepared) namedBy(cand string) bool {
+	if foldersName(p.ph, cand) {
 		return true
 	}
-	for _, piece := range nameWithoutTitle(cand, titleOf(ph, f)) {
-		if anyIn(ph, piece) {
+	for _, piece := range nameWithoutTitle(cand, p.title) {
+		if anyKey(p.ph, unitKeysOf(piece)) {
 			return true
 		}
 	}
@@ -663,7 +813,7 @@ func songName(remote string) string {
 	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
 		base = base[i+1:]
 	}
-	name := unApostrophe.Replace(strings.TrimSuffix(base, path.Ext(base)))
+	name := strings.NewReplacer("&", " and ", "+", " and ").Replace(unApostrophe.Replace(leet(strings.TrimSuffix(base, path.Ext(base)))))
 	name = tagGroup.ReplaceAllStringFunc(withoutGuests(name), func(g string) string {
 		if onlyNoise(g) {
 			return " "
@@ -734,10 +884,12 @@ func SameSong(f library.File, cand string, length int) bool {
 // phrase, in one of its folders or in its file name outside the title. With
 // no artist known there is no safe other copy, and nothing is the same song.
 func SameSongBy(artists []string, f library.File, cand string, length int) bool {
-	ph := phrasesOf(artists)
-	if len(ph) == 0 {
-		return false
-	}
+	p := prepare(artists, f)
+	return p != nil && p.same(cand, length)
+}
+
+func (p *prepared) same(cand string, length int) bool {
+	f := p.f
 	if !library.Audio(remoteExt(cand)) {
 		return false
 	}
@@ -746,17 +898,13 @@ func SameSongBy(artists []string, f library.File, cand string, length int) bool 
 			return false
 		}
 	}
-	want, have := wordsOf(songStem(f.Path)), wordsOf(songStem(cand))
-	if len(want) == 0 || len(have) == 0 {
+	have := wordsOf(songStem(cand))
+	if len(p.want) == 0 || len(have) == 0 {
 		return false
 	}
 	common := false
-	in := map[string]bool{}
-	for _, w := range want {
-		in[w] = true
-	}
 	for _, w := range have {
-		if in[w] {
+		if p.wantSet[w] {
 			common = true
 		}
 	}
@@ -765,23 +913,24 @@ func SameSongBy(artists []string, f library.File, cand string, length int) bool 
 	}
 	// A folder may say what the file names leave out: "05 Ordinary.mp3" in
 	// a folder "Live at Wembley" is not the studio recording.
-	if kinds(f.Remote, f.Path) != kinds(cand, "") {
+	if p.kinds != kinds(cand, "") {
 		return false
 	}
 	// A version named in a bracket of either side's folders ("Fearless
-	// (Taylor's Version)", "Album (Spanish Version)", "(Acapella)") is
-	// named by both or the copies are different recordings.
-	if versionNotes(f.Remote, f.Path) != versionNotes(cand) {
+	// (Taylor's Version)", "Album (Spanish Version)", "(Acapella)") or ending
+	// a folder name ("Album - Dub") is named by both or the copies are
+	// different recordings.
+	if p.notes != versionNotes(cand) {
 		return false
 	}
 	// A song of the same name by somebody else, a cover, or another artist's
 	// album of the same name: the artist must be said.
-	if !namedBy(ph, f, cand) {
+	if !p.namedBy(cand) {
 		return false
 	}
 	// What cand lacks must be in cand's folders; what cand adds must be in
 	// f's folders.
-	return covered(want, have, remoteDir(cand)) && covered(have, want, remoteDir(f.Remote))
+	return covered(p.want, have, remoteDir(cand)) && coveredBy(have, p.wantSet, p.dirWord)
 }
 
 // Alternates returns other copies of the song in f: any user, any format, any
@@ -798,15 +947,23 @@ func (s *Searcher) Alternates(ctx context.Context, f library.File, skip func(use
 
 // AlternatesOf is Alternates for a file of the release called release (the
 // library's name for it, "Artist - Album [FLAC]"): the artist is the one the
-// name gives (see ReleaseArtists). A release that names no artist has no
-// alternates, and no search is made for it.
+// name gives (see ReleaseArtists). When the name gives none ("Adele [FLAC]",
+// "Rock - Album") it is the one f's own path names; with none either there
+// are no alternates and no search is made.
 func (s *Searcher) AlternatesOf(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
-	return s.alternates(ctx, ReleaseArtists(release), f, skip)
+	artists := ReleaseArtists(release)
+	if len(phrasesOf(artists)) == 0 {
+		// "Adele [FLAC]" names no artist next to an album, and a genre folder
+		// ("Rock - Album") is no artist: f's own path may still name one.
+		artists = artistsOf(f)
+	}
+	return s.alternates(ctx, artists, f, skip)
 }
 
 func (s *Searcher) alternates(ctx context.Context, artists []string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
 	text := fileStem(f.Path)
-	if text == "" || len(phrasesOf(artists)) == 0 {
+	prep := prepare(artists, f)
+	if text == "" || prep == nil {
 		return nil, nil
 	}
 	res, ok := s.keptStem(text)
@@ -861,7 +1018,7 @@ func (s *Searcher) alternates(ctx context.Context, artists []string, f library.F
 			continue
 		}
 		for _, g := range r.Files {
-			if g.Size <= 0 || !SameSongBy(artists, f, g.Filename, g.Length) {
+			if g.Size <= 0 || !prep.same(g.Filename, g.Length) {
 				continue
 			}
 			gext := remoteExt(g.Filename)
