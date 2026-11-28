@@ -75,7 +75,9 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 	if err != nil {
 		return nil, err
 	}
-	s.keepStem(text, res) // for Alternates, should no user have the very same file
+	if ctx.Err() == nil { // not a search cut short
+		s.keepStem(text, res) // for Alternates, should no user have the very same file
+	}
 	want, ext := squash(text), strings.ToLower(path.Ext(f.Path))
 	type cand struct {
 		library.Copy

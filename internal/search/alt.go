@@ -74,6 +74,60 @@ func covered(a, b []string, around string) bool {
 	return true
 }
 
+// otherRecording are the words that make a recording another one than the
+// plain song of the same name.
+var otherRecording = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields("live remix remixes remixed rmx acoustic instrumental instrumentals karaoke demo demos cover covers tribute unplugged session sessions mashup nightcore slowed reverb sped extended bootleg rework stripped orchestral piano concert tour") {
+		otherRecording[w] = true
+	}
+}
+
+// kinds lists, sorted, the otherRecording words a remote path (and the
+// display path, if any) says anywhere: in the file name or in a folder.
+func kinds(remote, shown string) string {
+	seen := map[string]bool{}
+	for _, w := range library.Words(strings.NewReplacer(`\`, " ", "/", " ").Replace(remote) + " " + shown) {
+		if otherRecording[w] {
+			seen[w] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for w := range seen {
+		out = append(out, w)
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
+}
+
+// sayNothing are folder words that tell nothing about whose song a file is.
+var sayNothing = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields("music musik musica mp3 mp3s flac lossless lossy album albums audio download downloads soulseek slsk complete share shared media library artist artists soundtrack soundtracks ost single singles ep compilation compilations various va new incoming hires web cd cdrip vinyl rip bit kbps khz the and of a an") {
+		sayNothing[w] = true
+	}
+}
+
+// folderWords are the telling words remote's folders say that the file's own
+// name (stem) does not: no numbers, formats, kinds of recording or the words
+// every share uses.
+func folderWords(remote string, stem []string) []string {
+	in := map[string]bool{}
+	for _, w := range stem {
+		in[w] = true
+	}
+	var out []string
+	for _, w := range library.Words(strings.NewReplacer(`\`, " ", "/", " ").Replace(remoteDir(remote))) {
+		if in[w] || sayNothing[w] || otherRecording[w] || len(w) < 2 || strings.ContainsAny(w, "0123456789") {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
 // SameSong is whether the remote file cand (length in seconds, 0 unknown) is
 // another copy of the song in f, whatever its format or size. The names must
 // say the same words; one may leave out words the other has only when those
@@ -106,6 +160,27 @@ func SameSong(f library.File, cand string, length int) bool {
 	}
 	if !common {
 		return false
+	}
+	// A folder may say what the file names leave out: "05 Ordinary.mp3" in
+	// a folder "Live at Wembley" is not the studio recording.
+	if kinds(f.Remote, f.Path) != kinds(cand, "") {
+		return false
+	}
+	// A song of the same name by somebody else: when f's folders name
+	// anything the file names do not (the artist, the album), cand must say
+	// one of those words somewhere.
+	if extra := folderWords(f.Remote, want); len(extra) > 0 {
+		said := map[string]bool{}
+		for _, w := range library.Words(strings.NewReplacer(`\`, " ", "/", " ").Replace(cand)) {
+			said[w] = true
+		}
+		found := false
+		for _, w := range extra {
+			found = found || said[w]
+		}
+		if !found {
+			return false
+		}
 	}
 	// What cand lacks must be in cand's folders; what cand adds must be in
 	// f's folders.
@@ -142,6 +217,9 @@ func (s *Searcher) Alternates(ctx context.Context, f library.File, skip func(use
 		var err error
 		res, err = d.Search(ctx, text, quiet, 100)
 		s.refundIfNotStarted(slots[0], err)
+		if err == nil {
+			err = ctx.Err() // cut short: what came is not the whole answer
+		}
 		if err != nil {
 			return nil, err
 		}

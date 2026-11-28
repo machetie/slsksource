@@ -967,6 +967,7 @@ func (s *Server) failure(user string, f library.File) string {
 var mimeByExt = map[string]string{
 	".flac": "audio/flac", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".alac": "audio/mp4", ".ogg": "audio/ogg",
 	".opus": "audio/opus", ".wav": "audio/wav", ".aiff": "audio/aiff", ".aif": "audio/aiff", ".ape": "audio/x-ape", ".wv": "audio/x-wavpack",
+	".aac": "audio/aac", ".dsf": "audio/x-dsf", ".dff": "audio/x-dff", ".tta": "audio/x-tta", ".tak": "audio/x-tak",
 }
 
 type rangeKind int
@@ -1055,6 +1056,7 @@ func parseRange(h string, size int64) (start, end int64, ok bool) {
 // answer with another copy of the song instead.
 func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (answered bool, err error) {
 	ext := strings.ToLower(path.Ext(f.Path))
+	w.Header().Del("Content-Type") // an earlier attempt's, for another format
 	if m := mimeByExt[ext]; m != "" {
 		w.Header().Set("Content-Type", m)
 	}
