@@ -13,15 +13,16 @@ import (
 )
 
 // A song must play. When the file Ether asked for cannot be had (its
-// uploaders refuse, are gone or send nothing) and no listener has been sent a
-// byte of it yet, fallback answers with another copy of the same song: any
-// user, any format, any size. The choice is remembered, so the requests that
-// follow for the same file are answered from the same copy.
+// uploaders refuse, are gone, send nothing or stop part way), a request that
+// starts at the first byte is answered with another copy of the same song:
+// any user, any format, any size. The choice is remembered, so the requests
+// that follow for the same file are answered from the same copy. One answer
+// never carries bytes of two copies; a listener that asks for a later part
+// of the file after the move gets that part of the new copy.
 
 // songPlayer is the part of serve.Server that fallback uses.
 type songPlayer interface {
 	Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (bool, error)
-	Arrived(user string, f library.File) bool
 	Cooling(user string, f library.File) (string, bool)
 }
 
@@ -53,10 +54,7 @@ type substitute struct {
 	file  library.File
 	tried map[string]bool
 	none  time.Time // when no other copy was found
-	// sent is set once a listener has been sent bytes of the copy in use:
-	// from then on no other copy may answer for the file.
-	sent bool
-	used time.Time
+	used  time.Time
 }
 
 func (fb *fallback) clock() time.Time {
@@ -110,10 +108,6 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 		fb.mu.Unlock()
 		return cu, cf, true // another request has moved it on meanwhile
 	}
-	if e.sent {
-		fb.mu.Unlock()
-		return "", library.File{}, false
-	}
 	e.tried[failedUser] = true
 	recently := !e.none.IsZero() && fb.clock().Sub(e.none) < subNone
 	skip := map[string]bool{}
@@ -129,17 +123,12 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subFind)
 	copies, err := fb.find(fctx, f, func(u string) bool { return skip[u] })
 	cancel()
-	// Bytes of the failed copy may have landed while the search ran.
-	arrived := fb.player.Arrived(failedUser, failedFile)
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
 	if err != nil {
 		// Not asked again for a while either: a search is not free.
 		e.none = fb.clock()
 		log.Printf("slsksource: %s: looking for another copy: %v", path.Base(f.Path), err)
-		return "", library.File{}, false
-	}
-	if arrived || e.sent {
 		return "", library.File{}, false
 	}
 	if len(copies) == 0 {
@@ -164,21 +153,12 @@ func fromStart(r *http.Request) bool {
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
 	cu, cf := fb.current(user, f)
-	e := fb.entry(user, f)
 	for n := 0; ; n++ {
-		sw := &sentWriter{ResponseWriter: w}
-		answered, err := fb.player.Attempt(sw, r, cu, cf)
-		if sw.sent {
-			fb.mu.Lock()
-			if now, _ := e.user, e.file; now == cu || now == "" && cu == user {
-				e.sent = true
-			}
-			fb.mu.Unlock()
-		}
+		answered, err := fb.player.Attempt(w, r, cu, cf)
 		if answered {
 			return
 		}
-		if n >= subTries || r.Context().Err() != nil || !fromStart(r) || fb.player.Arrived(cu, cf) {
+		if n >= subTries || r.Context().Err() != nil || !fromStart(r) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -204,39 +184,8 @@ func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf libr
 	fb.mu.Lock()
 	hopeless := !e.none.IsZero() && fb.clock().Sub(e.none) < subNone
 	fb.mu.Unlock()
-	if hopeless || fb.player.Arrived(cu, cf) {
+	if hopeless {
 		return cu, cf, reason, true
 	}
 	return cu, cf, "", false // the play will look for another copy
 }
-
-// sentWriter notes whether a body of a good answer has been written.
-type sentWriter struct {
-	http.ResponseWriter
-	status int
-	sent   bool
-}
-
-func (w *sentWriter) WriteHeader(code int) {
-	w.status = code
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *sentWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	n, err := w.ResponseWriter.Write(b)
-	if n > 0 && w.status < 300 {
-		w.sent = true
-	}
-	return n, err
-}
-
-func (w *sentWriter) Flush() {
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (w *sentWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

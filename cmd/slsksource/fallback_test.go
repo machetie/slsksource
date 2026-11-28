@@ -171,11 +171,16 @@ func TestFallbackNoSubstitutionWhenRangeNotFromStart(t *testing.T) {
 	}
 }
 
-func TestFallbackNoSubstitutionWhenBytesArrived(t *testing.T) {
-	p := &fakePlayer{arrived: map[string]bool{"alice": true}}
+// An uploader that sent part of the file and died: a request from the first
+// byte is answered with another copy, whole.
+func TestFallbackAfterAPartDeliveryAFreshRequestGetsAnotherCopy(t *testing.T) {
+	p := &fakePlayer{arrived: map[string]bool{"alice": true}, works: map[string]bool{"bob": true}}
 	fd := &finder{copies: []library.Copy{copyOf("bob")}}
-	w := do(newFB(p, fd), "", false)
-	if w.Code != 502 || fd.n() != 0 || p.tried() != "alice" {
+	fb := newFB(p, fd)
+	if w := do(fb, "bytes=5000-", false); w.Code != 502 || fd.n() != 0 {
+		t.Errorf("a later part must not move the file: %d find=%d", w.Code, fd.n())
+	}
+	if w := do(fb, "", false); w.Code != 200 || fd.n() != 1 || p.tried() != "alice,alice,bob" {
 		t.Errorf("%d find=%d tried=%s", w.Code, fd.n(), p.tried())
 	}
 }
@@ -265,10 +270,10 @@ func TestUnavailableReportsByCoolingAndWhatIsKnown(t *testing.T) {
 	}
 }
 
-func TestUnavailableCoolingWithBytesArrivedIsUnavailable(t *testing.T) {
+func TestUnavailableCoolingWithBytesArrivedLetsThePlayLook(t *testing.T) {
 	p := &fakePlayer{cooling: map[string]string{"alice": "x"}, arrived: map[string]bool{"alice": true}}
-	if _, _, _, un := newFB(p, &finder{}).Unavailable("alice", orig); !un {
-		t.Error("arrived and cooling must be unavailable")
+	if _, _, _, un := newFB(p, &finder{}).Unavailable("alice", orig); un {
+		t.Error("a part-delivered cooling file may still be played from another copy")
 	}
 }
 

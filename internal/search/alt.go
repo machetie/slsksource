@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -128,6 +129,34 @@ func folderWords(remote string, stem []string) []string {
 	return out
 }
 
+var (
+	// A bracket that only names guests or a remaster: "(feat. X)", "[with X]",
+	// "(2011 Remaster)". The recording is the same with or without it.
+	tagGroup = regexp.MustCompile(`(?i)[\[(][^\])]*\b(feat|ft|featuring|with|remaster|remastered)\b[^\])]*[\])]`)
+	// Guests named outside brackets, up to the next dash or bracket.
+	tagGuests = regexp.MustCompile(`(?i)[\s_]+(feat|ft|featuring)[\s_.]+[^-()\[\]]*`)
+	// "2011 Remaster", "Remastered 2009", "Remastered".
+	tagRemaster = regexp.MustCompile(`(?i)\b((19|20)\d\d[\s_]+)?remaster(ed)?([\s_]+(19|20)\d\d)?\b`)
+)
+
+// songStem is fileStem without the tags that do not make another recording:
+// guest artists and remasters.
+func songStem(remote string) string {
+	base := remote
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	ext := path.Ext(base)
+	name := strings.TrimSuffix(base, ext)
+	name = tagGroup.ReplaceAllString(name, " ")
+	name = tagGuests.ReplaceAllString(name, " ")
+	name = tagRemaster.ReplaceAllString(name, " ")
+	if stem := fileStem(name + ext); stem != "" {
+		return stem
+	}
+	return fileStem(remote)
+}
+
 // SameSong is whether the remote file cand (length in seconds, 0 unknown) is
 // another copy of the song in f, whatever its format or size. The names must
 // say the same words; one may leave out words the other has only when those
@@ -144,7 +173,7 @@ func SameSong(f library.File, cand string, length int) bool {
 			return false
 		}
 	}
-	want, have := library.Words(fileStem(f.Path)), library.Words(fileStem(cand))
+	want, have := library.Words(songStem(f.Path)), library.Words(songStem(cand))
 	if len(want) == 0 || len(have) == 0 {
 		return false
 	}
