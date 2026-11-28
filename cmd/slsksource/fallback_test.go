@@ -15,10 +15,14 @@ import (
 )
 
 type fakePlayer struct {
-	mu       sync.Mutex
-	works    map[string]bool // user -> Attempt answers
-	arrived  map[string]bool
-	cooling  map[string]string
+	mu      sync.Mutex
+	works   map[string]bool // user -> Attempt answers
+	arrived map[string]bool
+	cooling map[string]string
+	// transient users fail without having been given up on (slskd busy).
+	transient map[string]bool
+	// users lists who else a user's play asks for the very same file.
+	users    map[string][]string
 	attempts []string
 	delay    time.Duration
 }
@@ -49,8 +53,22 @@ func (p *fakePlayer) Arrived(user string, f library.File) bool {
 func (p *fakePlayer) Cooling(user string, f library.File) (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	r, ok := p.cooling[user]
-	return r, ok
+	if r, ok := p.cooling[user]; ok {
+		return r, ok
+	}
+	// A copy that was tried and failed has been given up on.
+	for _, a := range p.attempts {
+		if a == user && !p.works[user] && !p.transient[user] {
+			return "failed", true
+		}
+	}
+	return "", false
+}
+
+func (p *fakePlayer) Users(user string, f library.File) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string{user}, p.users[user]...)
 }
 
 func (p *fakePlayer) tried() string {
@@ -325,5 +343,49 @@ func TestFromStart(t *testing.T) {
 		if got := fromStart(r); got != want {
 			t.Errorf("%q: %v, want %v", h, got, want)
 		}
+	}
+}
+
+// slskd busy, unreachable or slow says nothing about the copy: it stays.
+func TestFallbackATransientFailureDoesNotMoveTheFile(t *testing.T) {
+	p := &fakePlayer{transient: map[string]bool{"alice": true}}
+	fd := &finder{copies: []library.Copy{copyOf("bob")}}
+	fb := newFB(p, fd)
+	if w := do(fb, "", false); w.Code != 502 || fd.n() != 0 || p.tried() != "alice" {
+		t.Errorf("%d find=%d tried=%s", w.Code, fd.n(), p.tried())
+	}
+	p.mu.Lock()
+	p.works = map[string]bool{"alice": true}
+	p.mu.Unlock()
+	if w := do(fb, "", false); w.Code != 200 || p.tried() != "alice,alice" {
+		t.Errorf("the file itself must answer once it can: %d tried=%s", w.Code, p.tried())
+	}
+}
+
+// The copy that stood in dies; the file itself can be had again: back to it.
+func TestFallbackGoesBackToTheFileWhenItsStandInDies(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}}
+	fd := &finder{copies: []library.Copy{copyOf("bob")}}
+	fb := newFB(p, fd)
+	if w := do(fb, "", false); w.Code != 200 {
+		t.Fatalf("first: %d", w.Code)
+	}
+	p.mu.Lock()
+	p.works = map[string]bool{"alice": true}
+	p.cooling = map[string]string{"bob": "gone"}
+	p.attempts = nil
+	p.mu.Unlock()
+	if w := do(fb, "", false); w.Code != 200 || p.tried() != "alice" {
+		t.Errorf("%d tried=%s", w.Code, p.tried())
+	}
+}
+
+// A user the failed copy's own play already asks for the same file is not
+// taken as the other copy.
+func TestFallbackNeverTakesAUserTheFailedPlayAlreadyAsks(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"carol": true}, users: map[string][]string{"alice": {"bob"}}}
+	fd := &finder{copies: []library.Copy{copyOf("bob"), copyOf("carol")}}
+	if w := do(newFB(p, fd), "", false); w.Code != 200 || p.tried() != "alice,carol" {
+		t.Errorf("%d tried=%s", w.Code, p.tried())
 	}
 }

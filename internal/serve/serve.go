@@ -1118,6 +1118,18 @@ func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f 
 	return true, err
 }
 
+// Users are the users f has been or may be asked from in its play: the first
+// and every other with the very same file.
+func (s *Server) Users(user string, f library.File) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, src := range s.state(user, f).sources {
+		out = append(out, src.User)
+	}
+	return out
+}
+
 // Arrived is whether any byte of f has reached the disk from any of its
 // sources: from then on a listener may hold part of it, and only the very
 // same bytes may follow.

@@ -23,6 +23,13 @@ func TestSameSongIgnoresGuestAndRemasterTags(t *testing.T) {
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Title (feat. Guest) (Remix).mp3`, false},
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Title (Live with the Orchestra).mp3`, false},
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Other Title (feat. Guest).mp3`, false},
+		{`a\\Artist\\Album\\05 Title.flac`, `b\\Artist\\Album\\05 Title (Club Mix feat. Guest).mp3`, false},
+		{`a\\Artist\\Album\\05 Title.flac`, `b\\Artist\\Album\\05 Title (Dub Mix with Bob).mp3`, false},
+		{`a\\Artist\\Album\\05 Title.flac`, `b\\Artist\\Album\\05 Title (Spanish Version feat. Guest).mp3`, false},
+		{`a\\Artist\\Album\\01 Feat of Clay.flac`, `b\\Artist\\Album\\01 Ft Other.mp3`, false},
+		{`a\\Artist\\Album\\01 Feat of Clay.flac`, `b\\Artist\\Album\\01 Feat of Clay.mp3`, true},
+		{`a\\Sam Smith\\x\\03 Stay With Me.flac`, `b\\Sam Smith\\y\\Stay With Me.mp3`, true},
+		{`a\\Sam Smith\\x\\03 Stay With Me.flac`, `b\\Sam Smith\\y\\Stay.mp3`, false},
 	} {
 		f := library.File{Path: c.want[len(c.want)-len(base(c.want)):], Remote: c.want}
 		if got := SameSong(f, c.cand, 0); got != c.same {

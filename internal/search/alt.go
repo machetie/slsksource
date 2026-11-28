@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/machetie/slsksource/internal/library"
 	"github.com/machetie/slsksource/internal/slskd"
@@ -130,9 +131,11 @@ func folderWords(remote string, stem []string) []string {
 }
 
 var (
-	// A bracket that only names guests or a remaster: "(feat. X)", "[with X]",
-	// "(2011 Remaster)". The recording is the same with or without it.
-	tagGroup = regexp.MustCompile(`(?i)[\[(][^\])]*\b(feat|ft|featuring|with|remaster|remastered)\b[^\])]*[\])]`)
+	// A bracket, and inside one the guests it names up to its end: "(feat.
+	// X)", "[with X]", "(Club Mix feat. X)". What else the bracket says
+	// stays: a club mix is another recording, with or without its guests.
+	tagGroup   = regexp.MustCompile(`[\[(][^\])]*[\])]`)
+	tagInGroup = regexp.MustCompile(`(?i)(^|[\s_(\[])(feat|ft|featuring|with)[\s_.]+[^\])]*`)
 	// Guests named outside brackets, up to the next dash or bracket.
 	tagGuests = regexp.MustCompile(`(?i)[\s_]+(feat|ft|featuring)[\s_.]+[^-()\[\]]*`)
 	// "2011 Remaster", "Remastered 2009", "Remastered".
@@ -148,10 +151,13 @@ func songStem(remote string) string {
 	}
 	ext := path.Ext(base)
 	name := strings.TrimSuffix(base, ext)
-	name = tagGroup.ReplaceAllString(name, " ")
+	name = tagGroup.ReplaceAllStringFunc(name, func(g string) string {
+		return tagInGroup.ReplaceAllString(g, "$1")
+	})
 	name = tagGuests.ReplaceAllString(name, " ")
 	name = tagRemaster.ReplaceAllString(name, " ")
-	if stem := fileStem(name + ext); stem != "" {
+	// A name that was all tag ("01 Feat of Clay", "(With You)") is left alone.
+	if stem := fileStem(name + ext); strings.ContainsFunc(stem, unicode.IsLetter) {
 		return stem
 	}
 	return fileStem(remote)

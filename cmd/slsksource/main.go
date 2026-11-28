@@ -177,7 +177,7 @@ func main() {
 			},
 			SourceSearch: func(c *sdk.Context, req sdk.SourceSearchRequest) (sdk.SourceSearchResponse, error) {
 				list, err := searcher.Releases(c, req.Query, req.Purpose)
-				if err != nil && errors.Is(err, context.Canceled) {
+				if err != nil && c.Err() != nil {
 					// Ether gave up on this request (it has sent another):
 					// nobody reads the answer, and nothing went wrong.
 					return sdk.SourceSearchResponse{Streams: []sdk.StreamItem{}}, nil

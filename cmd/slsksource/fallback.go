@@ -24,6 +24,7 @@ import (
 type songPlayer interface {
 	Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (bool, error)
 	Cooling(user string, f library.File) (string, bool)
+	Users(user string, f library.File) []string
 }
 
 type fallback struct {
@@ -109,6 +110,14 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 		return cu, cf, true // another request has moved it on meanwhile
 	}
 	e.tried[failedUser] = true
+	// Nor anybody the failed copy's own play has asked or may ask: the very
+	// same file must not be asked of a user twice.
+	fb.mu.Unlock()
+	asked := fb.player.Users(failedUser, failedFile)
+	fb.mu.Lock()
+	for _, u := range asked {
+		e.tried[u] = true
+	}
 	recently := !e.none.IsZero() && fb.clock().Sub(e.none) < subNone
 	skip := map[string]bool{}
 	for u := range e.tried {
@@ -143,6 +152,14 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	return c.User, c.File, true
 }
 
+// back makes f answer for itself again.
+func (fb *fallback) back(user string, f library.File) {
+	e := fb.entry(user, f)
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	e.user, e.file = "", library.File{}
+}
+
 // fromStart is whether the request asks for the file from its first byte.
 func fromStart(r *http.Request) bool {
 	h := strings.TrimSpace(r.Header.Get("Range"))
@@ -153,12 +170,25 @@ func fromStart(r *http.Request) bool {
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
 	cu, cf := fb.current(user, f)
+	if cu != user || cf.Remote != f.Remote {
+		// The copy that stood in has failed too, and the file itself may be
+		// had again: go back to it.
+		if _, dead := fb.player.Cooling(cu, cf); dead {
+			if _, still := fb.player.Cooling(user, f); !still {
+				fb.back(user, f)
+				cu, cf = user, f
+			}
+		}
+	}
 	for n := 0; ; n++ {
 		answered, err := fb.player.Attempt(w, r, cu, cf)
 		if answered {
 			return
 		}
-		if n >= subTries || r.Context().Err() != nil || !fromStart(r) {
+		// Only a copy that has been given up on is replaced: one that is
+		// merely slow, or that slskd could not be asked for just now, is not.
+		_, dead := fb.player.Cooling(cu, cf)
+		if n >= subTries || r.Context().Err() != nil || !fromStart(r) || !dead {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
