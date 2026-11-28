@@ -179,6 +179,7 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	c := copies[0]
 	e.user, e.file = c.User, c.File
 	e.switched, e.replaced = fb.clock(), e.sent
+	e.none = time.Time{} // an earlier "none" says nothing of the copies after this one
 	log.Printf("slsksource: %s cannot be had from %s; playing another copy instead: %s from %s (%d bytes)",
 		path.Base(f.Path), failedUser, path.Base(strings.ReplaceAll(c.File.Remote, `\`, "/")), c.User, c.File.Size)
 	return c.User, c.File, true
@@ -233,6 +234,49 @@ func (fb *fallback) held(user string, f library.File) bool {
 	return fb.clock().Sub(e.switched) < subGuard && e.switched.Sub(e.replaced) <= subSent
 }
 
+// sentWriter notes on the entry when body bytes of a song go out to a
+// listener, as they go: a move made while an answer is still being written
+// must know of the bytes already sent. Refusals (416, 502) are not a song's
+// bytes.
+type sentWriter struct {
+	http.ResponseWriter
+	fb     *fallback
+	e      *substitute
+	status int
+	last   time.Time
+}
+
+func (s *sentWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *sentWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	if len(b) > 0 && (s.status == http.StatusOK || s.status == http.StatusPartialContent) {
+		// Once a second is often enough for windows counted in seconds.
+		if now := s.fb.clock(); s.last.IsZero() || now.Sub(s.last) >= time.Second {
+			s.last = now
+			s.fb.mu.Lock()
+			s.e.sent = now
+			s.fb.mu.Unlock()
+		}
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *sentWriter) Flush() {
+	if fl, ok := s.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (s *sentWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 // fromStart is whether the request asks for the file from its first byte.
 func fromStart(r *http.Request) bool {
 	h := strings.TrimSpace(r.Header.Get("Range"))
@@ -248,14 +292,8 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f 
 		return
 	}
 	for n := 0; ; n++ {
-		answered, err := fb.player.Attempt(w, r, cu, cf)
+		answered, err := fb.player.Attempt(&sentWriter{ResponseWriter: w, fb: fb, e: fb.entry(user, f)}, r, cu, cf)
 		if answered {
-			if r.Method != http.MethodHead {
-				e := fb.entry(user, f)
-				fb.mu.Lock()
-				e.sent = fb.clock()
-				fb.mu.Unlock()
-			}
 			return
 		}
 		// Only a copy that has been given up on is replaced: one that is

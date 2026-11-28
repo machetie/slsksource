@@ -588,3 +588,68 @@ func TestFallbackNextWithACancelledContextDoesNotSearch(t *testing.T) {
 		t.Errorf("ok=%v searches=%d", ok, fd.n())
 	}
 }
+
+// A move made while the old copy's answer is still being written knows of
+// the bytes that answer has already sent.
+func TestFallbackMoveDuringALiveAnswerKnowsItsBytes(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"alice": true, "bob": true}}
+	fb, now := clockFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	e := fb.entry("alice", orig)
+	// alice's answer is under way: bytes go out, the request has not returned.
+	live := &sentWriter{ResponseWriter: httptest.NewRecorder(), fb: fb, e: e}
+	live.Write([]byte("first part from alice"))
+	*now = now.Add(5 * time.Second)
+	// alice is given up on; a request from the first byte moves the song to bob.
+	p.mu.Lock()
+	p.works["alice"] = false
+	p.mu.Unlock()
+	if w := do(fb, "", false); w.Code != 200 || !strings.Contains(w.Body.String(), "bob") {
+		t.Fatalf("the move: %d %q", w.Code, w.Body.String())
+	}
+	if w := do(fb, "bytes=5-", false); w.Code != 502 {
+		t.Errorf("a later part right after the move: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// A refusal is not a song's bytes; a HEAD sends none.
+func TestSentWriterCountsOnlySongBytes(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}}
+	fb, _ := clockFB(p, &finder{})
+	e := fb.entry("alice", orig)
+	w := &sentWriter{ResponseWriter: httptest.NewRecorder(), fb: fb, e: e}
+	w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+	w.Write([]byte("range not satisfiable"))
+	h := &sentWriter{ResponseWriter: httptest.NewRecorder(), fb: fb, e: e}
+	h.WriteHeader(http.StatusOK)
+	if !e.sent.IsZero() {
+		t.Error("a refusal or a HEAD counted as sent")
+	}
+	ok := &sentWriter{ResponseWriter: httptest.NewRecorder(), fb: fb, e: e}
+	ok.WriteHeader(http.StatusPartialContent)
+	ok.Write([]byte("x"))
+	if e.sent.IsZero() {
+		t.Error("a song's bytes did not count")
+	}
+}
+
+// An earlier "no other copy" does not stand in the way once a copy was found.
+func TestFallbackChoosingACopyForgetsAnEarlierNone(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}}
+	fd := &finder{}
+	fb, now := clockFB(p, fd)
+	do(fb, "", false) // nothing found
+	*now = now.Add(subNone + time.Second)
+	fd.mu.Lock()
+	fd.copies = []library.Copy{copyOf("bob")}
+	fd.mu.Unlock()
+	if w := do(fb, "", false); w.Code != 200 {
+		t.Fatalf("%d", w.Code)
+	}
+	e := fb.entry("alice", orig)
+	fb.mu.Lock()
+	z := e.none.IsZero()
+	fb.mu.Unlock()
+	if !z {
+		t.Error("none was kept")
+	}
+}
