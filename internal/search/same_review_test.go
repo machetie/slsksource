@@ -30,8 +30,8 @@ func TestReviewSameSong(t *testing.T) {
 		{"remix word in file", `@@a\Artist\Album\05 Song.flac`, `@@b\Artist\Album\05 Song (Remix).flac`, 0, 0, false},
 		{"instrumental in file", `@@a\Artist\Album\05 Song.flac`, `@@b\Artist\Album\05 Song (Instrumental).flac`, 0, 0, false},
 		{"same title other artist, artist in want file", `@@a\X\05 Artist - Song.flac`, `@@b\Y\Other - Song.flac`, 0, 0, false},
-		{"generic title one word", `@@a\Artist\Album\05 Intro.flac`, `@@b\Other\Album2\01 Intro.mp3`, 0, 0, true},
-		{"same title in album folder words", `@@a\Artist\Heaven\05 Heaven.flac`, `@@b\Other\Heaven\Heaven.mp3`, 0, 0, true},
+		{"generic title one word", `@@a\Artist\Album\05 Intro.flac`, `@@b\Other\Album2\01 Intro.mp3`, 0, 0, false},           // another artist's song of the same title: refused since the artist is required
+		{"same title in album folder words", `@@a\Artist\Heaven\05 Heaven.flac`, `@@b\Other\Heaven\Heaven.mp3`, 0, 0, false}, // idem: only the album name is shared
 	}
 	for _, k := range cases {
 		ff := library.File{Path: k.want[strings_last(k.want)+1:], Remote: k.want, Length: k.wl}

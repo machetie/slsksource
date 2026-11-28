@@ -18,8 +18,7 @@ func TestSameSongIgnoresGuestAndRemasterTags(t *testing.T) {
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Title (2011 Remaster).mp3`, true},
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Title - Remastered 2009.mp3`, true},
 		{`a\Tame Impala\Deadbeat\04 Dracula.flac`, `b\Tame Impala\Deadbeat\04 Dracula (with JENNIE).mp3`, true},
-		{`a\x\01-artist_feat._guest-title.flac`, `b\Artist\Album\01 Artist - Title.mp3`, true},
-		{`a\x\Artist ft. Guest - Title.flac`, `b\y\Artist - Title.mp3`, true},
+		// (names whose artist no folder of f confirms: see TestSameSongByGuestNamesWithKnownArtist)
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Title (feat. Guest) (Remix).mp3`, false},
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Title (Live with the Orchestra).mp3`, false},
 		{`a\Artist\Album\05 Title.flac`, `b\Artist\Album\05 Other Title (feat. Guest).mp3`, false},
