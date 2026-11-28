@@ -2,7 +2,9 @@ package search
 
 import (
 	"context"
+	"github.com/machetie/slsksource/internal/slskd"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -196,8 +198,8 @@ func TestSameSongByNeedsTheArtistAsAWholePhrase(t *testing.T) {
 		{`@@u\Top 100 2023\05 Hello.flac`, `@@v\Top 100 2024\05 Hello.mp3`, false},
 		{`@@u\Singles\Hello.flac`, `@@v\Lionel\Hello.mp3`, false},
 		{`@@u\Music\Hello.flac`, `@@v\Music\Adele\Hello.mp3`, false},
-		// accepted residuals: the other copy really names the artist next to another
-		{`@@u\Adele\Hello.flac`, `@@v\Lionel Richie\Adele Hits\Hello.mp3`, true},
+		// accepted residual: the other copy really names the artist next to another
+
 		{`@@u\Adele\Hello.flac`, `@@v\Lionel Richie\Hello (Adele).mp3`, true},
 	})
 }
@@ -263,7 +265,7 @@ func TestReleaseArtists(t *testing.T) {
 		{"Best of 2023 [MP3]", nil},
 		{"Top 100 2023 - Hits [MP3 320]", nil},
 		{"UB40 - Labour of Love [FLAC 24-96]", []string{"UB40"}},
-		{"Folder Artist - File Artist - Album [FLAC]", []string{"Folder Artist", "File Artist"}},
+		{"Pixies - Daft Punk - Discovery [FLAC]", []string{"Pixies", "Daft Punk"}},
 		{"", nil},
 		{"[FLAC]", nil},
 	} {
@@ -349,5 +351,154 @@ func TestAlternatesReadsTheArtistFromF(t *testing.T) {
 	got, err := s.Alternates(context.Background(), f, nil)
 	if err != nil || len(got) != 4 {
 		t.Errorf("%v %v", users(got), err)
+	}
+}
+
+// Round 3.
+
+func TestReleaseArtistsDropsGenresAndShelves(t *testing.T) {
+	for _, g := range []string{"Rock", "Pop", "Jazz", "Electronic", "Hip Hop", "New folder", "Shared Folder", "Torrents", "Pop Hits", "My Music", "Hi-Res", "Rock Classics", "Top 100", "Best of 2023", "80s", "1990s", "Drum and Bass", "Downloads", "Misc"} {
+		if got := ReleaseArtists(g + " - Album [FLAC]"); len(got) != 0 {
+			t.Errorf("%q: got %q, want none", g, got)
+		}
+	}
+	for _, a := range []string{"R.E.M.", "Heart", "Yes", "Kiss", "Soul Asylum", "Iggy Pop"} {
+		if got := ReleaseArtists(a + " - Album [FLAC]"); len(got) != 1 {
+			t.Errorf("%q: got %q, want itself", a, got)
+		}
+	}
+}
+
+func TestSameSongByNamesTheArtistAsAWholeUnit(t *testing.T) {
+	adele := `@@u\Adele\Hello.flac`
+	var cases []sameCase
+	for _, c := range []string{`Adele Givens\Comedy\Hello`, `8-bit Adele\Hello`, `Lullaby Renditions of Adele\Hello`, `Lullaby Adele\Hello`, `Jazz Adele\Hello`, `Sing like Adele\Hello`, `Songs Like Adele\Hello`, `Adele for Kids\Hello`, `Adele Type Beats\Hello`, `Adele Tribute Band\Hello`, `Adele Bootlegs\Hello`, `Adele Piano Collection\Hello`, `Lionel Richie\Adele Hits\Hello`} {
+		cases = append(cases, sameCase{adele, `@@v\` + c + `.mp3`, false})
+	}
+	for _, c := range []string{`Adele\21\Hello`, `Adele\Hello`, `Adele (2015) 25 [FLAC]\01 Hello`, `Adele - 25\01 Hello`, `Adele - Discography\2015 - 25\01 Hello`, `Adele Discography\01 Hello`, `x\Adele - Hello`, `x\Hello - Adele`, `x\01. Adele - Hello`, `x\01-adele-hello`, `x\adele_-_hello`, `x\Adele-Hello`, `Adele feat. Foo\Hello`, `Adele & Foo\Hello`, `Foo, Adele\Hello`, `x\Adele (Official Audio) - Hello`, `Adele-25-WEB-2015-GRP\01-adele-hello`, `Lionel Richie\Hello (Adele)`, `Glee Cast\Glee\Adele - Hello`} {
+		cases = append(cases, sameCase{adele, `@@v\` + c + `.mp3`, true})
+	}
+	for _, c := range [][3]string{
+		{`Heart\Crazy`, `Heart of Gold Band\Crazy`, ""},
+		{`Prince\Kiss`, `Prince Royce\Kiss`, ""},
+		{`Queen\Radio`, `Queen Latifah\Radio`, ""},
+		{`Kiss\Rock`, `Kiss Daniel\Rock`, ""},
+		{`Eagles\Desperado`, `Eagles of Death Metal\Desperado`, ""},
+		{`Yes\Roundabout`, `Yes Yes Yalls\Roundabout`, ""},
+		{`Madonna\Vogue`, `Various\Like a Madonna\Vogue`, ""},
+		{`Heart\Crazy`, `Heart\Crazy`, "t"},
+		{`The Beatles\Help`, `Beatles\Help`, "t"},
+		{`Beatles\Help`, `The Beatles\Help`, "t"},
+		{`Simon & Garfunkel\Cecilia`, `x\Simon and Garfunkel - Cecilia`, "t"},
+		{`Simon & Garfunkel\Cecilia`, `x\Simon + Garfunkel - Cecilia`, "t"},
+		{`Hans Zimmer\Time`, `Hans Zimmer\Inception Soundtrack\Time`, "t"},
+		{`Bad Company\Bad Company`, `Foo\Bad Company\Bad Company`, "t"}, // residual: a self-titled album folder equals the artist
+		{`Bad Company\Bad Company`, `Foo\Bad Company`, ""},
+	} {
+		cases = append(cases, sameCase{`@@u\` + c[0] + `.flac`, `@@v\` + c[1] + `.mp3`, c[2] == "t"})
+	}
+	runSame(t, cases)
+}
+
+func TestSameSongBySpellingsOfAnArtist(t *testing.T) {
+	for _, c := range []struct {
+		artist, cand string
+		same         bool
+	}{
+		{"AC-DC", `ACDC\Back in Black\01 Hells Bells.mp3`, true},
+		{"ACDC", `AC-DC\Back in Black\01 Hells Bells.mp3`, true},
+		{"AC/DC", `AC_DC\Back in Black\01 Hells Bells.mp3`, true},
+		{"AC/DC", `ACDC\Back in Black\01 Hells Bells.mp3`, true},
+		{"AC/DC", `x\AC-DC - Hells Bells.mp3`, true},
+		{"AC/DC", `ACE\Hells Bells.mp3`, false},
+		{"Simon + Garfunkel", `Simon & Garfunkel\Hells Bells.mp3`, true},
+		{"Simon & Garfunkel", `Simon + Garfunkel\Hells Bells.mp3`, true},
+		{"Guns N' Roses", `Guns and Roses\Hells Bells.mp3`, true},
+		{"Guns N' Roses", `Guns & Roses\Hells Bells.mp3`, true},
+		{"Guns N' Roses", `Guns N Roses\Hells Bells.mp3`, true},
+		{"Guns and Roses", `Guns N' Roses\Hells Bells.mp3`, true},
+		{"P!nk", `Pink\Hells Bells.mp3`, true},
+		{"Pink", `P!nk\Hells Bells.mp3`, true},
+		{"Ke$ha", `Kesha\Hells Bells.mp3`, true},
+		{"Kesha", `Ke$ha - Hells Bells.mp3`, true},
+		{"R.E.M.", `REM\Hells Bells.mp3`, true},
+		{"Pink", `Pinky\Hells Bells.mp3`, false},
+		{"Guns N' Roses", `Roses\Hells Bells.mp3`, false},
+	} {
+		f := library.File{Path: "01 Hells Bells.flac", Remote: `@@u\` + c.artist + `\01 Hells Bells.flac`}
+		if got := SameSongBy([]string{c.artist}, f, `@@v\`+c.cand, 0); got != c.same {
+			t.Errorf("%s vs %s: got %v, want %v", c.artist, c.cand, got, c.same)
+		}
+	}
+}
+
+func TestSameSongByRefusesAVersionWordEndingAFolder(t *testing.T) {
+	var cases []sameCase
+	for _, v := range []string{`21 - Dub`, `21 Reimagined`, `21 - Spanish`, `21 Latino`, `21 Redux`, `21 Remixes`, `21 Demos`, `21 Covers`, `21 Instrumentals`, `21 Bootlegs`, `21 Bootleg`, `21 Acapella`, `21 Karaoke`, `21 Tribute`, `21 Español`, `Dub`} {
+		cases = append(cases,
+			sameCase{`@@u\Adele\21\Hello.flac`, `@@v\Adele\` + v + `\Hello.mp3`, false},
+			sameCase{`@@u\Adele\` + v + `\Hello.flac`, `@@v\Adele\21\Hello.mp3`, false})
+	}
+	cases = append(cases,
+		sameCase{`@@u\Adele\21 Dub\Hello.flac`, `@@v\Adele\21 Dub\Hello.mp3`, true},
+		sameCase{`@@u\Billy Joel\Piano Man\Captain Jack.flac`, `@@v\Billy Joel\Piano Man\Captain Jack.mp3`, true},
+		sameCase{`@@u\Adele\21\Hello.flac`, `@@v\Adele\21 (Lives)\Hello.mp3`, true},
+	)
+	runSame(t, cases)
+}
+
+func genreResp() []slskd.Response {
+	return []slskd.Response{
+		{Username: "genre", HasFreeUploadSlot: true, Files: []slskd.File{{Filename: `@@genre\Rock\Lionel Richie\Hello.mp3`, Size: 1}}},
+		{Username: "classics", HasFreeUploadSlot: true, Files: []slskd.File{{Filename: `@@classics\Rock Classics\Hello.mp3`, Size: 1}}},
+		{Username: "real", HasFreeUploadSlot: true, Files: []slskd.File{{Filename: `@@real\Adele\21\Hello.mp3`, Size: 1}}},
+		{Username: "album", HasFreeUploadSlot: true, Files: []slskd.File{{Filename: `@@album\25\Adele\Hello.mp3`, Size: 1}}},
+	}
+}
+
+// A release name without an artist falls back on the artist f's own path names.
+func TestAlternatesOfFallsBackOnFsOwnPath(t *testing.T) {
+	for _, c := range []struct {
+		release, remote string
+		want            string
+	}{
+		{"Adele [FLAC]", `@@u\Music\Adele\Hello.flac`, "real,album"},
+		{"Adele-25 [FLAC]", `@@u\Music\Adele\Hello.flac`, "real,album"},
+		{"Album [FLAC]", `@@u\Music\Album\01 Hello.flac`, ""},
+		{"Rock - Album [FLAC]", `@@u\Rock\Album\01 Hello.flac`, ""},
+		{"Greatest Hits [FLAC]", `@@u\Rock\Greatest Hits\01 Hello.flac`, ""},
+		{"Adele - 21 [FLAC]", `@@u\Music\Adele\21\Hello.flac`, "real,album"},
+	} {
+		s := scriptedSearcher(t, &answering{resp: genreResp()})
+		f := library.File{Path: c.remote[strings.LastIndex(c.remote, `\`)+1:], Remote: c.remote}
+		got, err := s.AlternatesOf(context.Background(), c.release, f, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		us := users(got)
+		sort.Strings(us)
+		want := strings.Split(c.want, ",")
+		if c.want == "" {
+			want = nil
+		}
+		sort.Strings(want)
+		if strings.Join(us, ",") != strings.Join(want, ",") {
+			t.Errorf("%q %s: got %v, want %v", c.release, c.remote, us, want)
+		}
+	}
+}
+
+func BenchmarkPreparedSame(b *testing.B) {
+	f := library.File{Path: "01 Hello.flac", Remote: `@@u\Adele\21\01 Hello.flac`}
+	p := prepare([]string{"Adele"}, f)
+	for i := 0; i < b.N; i++ {
+		p.same(`@@v\Music\Adele\25\01 Hello.mp3`, 0)
+	}
+}
+
+func BenchmarkSameSongBy(b *testing.B) {
+	f := library.File{Path: "01 Hello.flac", Remote: `@@u\Adele\21\01 Hello.flac`}
+	for i := 0; i < b.N; i++ {
+		SameSongBy([]string{"Adele"}, f, `@@v\Music\Adele\25\01 Hello.mp3`, 0)
 	}
 }
