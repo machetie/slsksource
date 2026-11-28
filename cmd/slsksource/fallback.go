@@ -37,9 +37,10 @@ type songPlayer interface {
 
 type fallback struct {
 	player songPlayer
-	// find lists other copies of the song in f, best first, leaving out the
+	// find lists other copies of the song in f, a file of the release named
+	// release (its name says who the artist is), best first, leaving out the
 	// users skip names.
-	find func(ctx context.Context, f library.File, skip func(user string) bool) ([]library.Copy, error)
+	find func(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error)
 	now  func() time.Time
 
 	mu   sync.Mutex
@@ -127,7 +128,7 @@ func (fb *fallback) current(user string, f library.File) (string, library.File) 
 
 // next moves f on from the copy that just failed (failedUser's) to another,
 // looking for one if need be. ok is false when there is none.
-func (fb *fallback) next(ctx context.Context, user string, f library.File, failedUser string, failedFile library.File) (string, library.File, bool) {
+func (fb *fallback) next(ctx context.Context, user, release string, f library.File, failedUser string, failedFile library.File) (string, library.File, bool) {
 	e := fb.entry(user, f)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -160,7 +161,7 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	// The search is not the listener's to cut short: what it finds serves
 	// the next request too.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subFind)
-	copies, err := fb.find(fctx, f, func(u string) bool { return skip[u] })
+	copies, err := fb.find(fctx, release, f, func(u string) bool { return skip[u] })
 	cancel()
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
@@ -285,7 +286,7 @@ func fromStart(r *http.Request) bool {
 
 // Play answers a request for f, with another copy of the song when f itself
 // cannot be had and nothing of it has been sent.
-func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
+func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release string, f library.File) {
 	cu, cf := fb.settled(user, f)
 	if !fromStart(r) && fb.held(user, f) {
 		http.Error(w, "the song has just moved to another copy; start it again from the first byte", http.StatusBadGateway)
@@ -303,7 +304,7 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f 
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		nu, nf, ok := fb.next(r.Context(), user, f, cu, cf)
+		nu, nf, ok := fb.next(r.Context(), user, release, f, cu, cf)
 		if !ok {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return

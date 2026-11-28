@@ -104,7 +104,7 @@ func main() {
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
 	}
 
-	songs := &fallback{player: player, find: searcher.Alternates}
+	songs := &fallback{player: player, find: searcher.AlternatesOf}
 
 	var man sdk.Manifest
 	if err := json.Unmarshal(manifestJSON, &man); err != nil {
@@ -268,7 +268,7 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
-		songs.Play(w, r, rel.User, rel.Files[n])
+		songs.Play(w, r, rel.User, rel.Name, rel.Files[n])
 	}
 	mux.HandleFunc("GET /play/{id}/{n}", servePlay)
 	mux.HandleFunc("HEAD /play/{id}/{n}", servePlay)

@@ -72,17 +72,19 @@ func (p *fakePlayer) tried() string {
 }
 
 type finder struct {
-	mu     sync.Mutex
-	calls  int
-	skips  []map[string]bool
-	copies []library.Copy
-	err    error
-	delay  time.Duration
+	mu      sync.Mutex
+	release string
+	calls   int
+	skips   []map[string]bool
+	copies  []library.Copy
+	err     error
+	delay   time.Duration
 }
 
-func (fd *finder) find(ctx context.Context, f library.File, skip func(string) bool) ([]library.Copy, error) {
+func (fd *finder) find(ctx context.Context, release string, f library.File, skip func(string) bool) ([]library.Copy, error) {
 	fd.mu.Lock()
 	fd.calls++
+	fd.release = release
 	copies, err, d := fd.copies, fd.err, fd.delay
 	fd.mu.Unlock()
 	if d > 0 {
@@ -124,7 +126,7 @@ func do(fb *fallback, rng string, cancelled bool) *httptest.ResponseRecorder {
 		r = r.WithContext(c)
 	}
 	w := httptest.NewRecorder()
-	fb.Play(w, r, "alice", orig)
+	fb.Play(w, r, "alice", testRelease, orig)
 	return w
 }
 
@@ -578,7 +580,7 @@ func TestFallbackNextWithACancelledContextDoesNotSearch(t *testing.T) {
 	e.mu.Lock() // a search is running; the request waits, then its listener leaves
 	done := make(chan bool, 1)
 	go func() {
-		_, _, ok := fb.next(ctx, "alice", orig, "alice", orig)
+		_, _, ok := fb.next(ctx, "alice", testRelease, orig, "alice", orig)
 		done <- ok
 	}()
 	time.Sleep(20 * time.Millisecond)
@@ -651,5 +653,23 @@ func TestFallbackChoosingACopyForgetsAnEarlierNone(t *testing.T) {
 	fb.mu.Unlock()
 	if !z {
 		t.Error("none was kept")
+	}
+}
+
+const testRelease = "Artist - Album [FLAC]"
+
+// The search for another copy is told which release the file is of: its name
+// says who the artist is.
+func TestFallbackTellsTheSearchTheRelease(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}}
+	fd := &finder{copies: []library.Copy{copyOf("bob")}}
+	fb := newFB(p, fd)
+	if w := do(fb, "", false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	fd.mu.Lock()
+	defer fd.mu.Unlock()
+	if fd.release != testRelease {
+		t.Errorf("release %q", fd.release)
 	}
 }
