@@ -152,6 +152,22 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	return c.User, c.File, true
 }
 
+// settled is the copy that answers for f now, after going back to the file
+// itself when the copy that stood in has failed too and the file may be had
+// again.
+func (fb *fallback) settled(user string, f library.File) (string, library.File) {
+	cu, cf := fb.current(user, f)
+	if cu != user || cf.Remote != f.Remote {
+		if _, dead := fb.player.Cooling(cu, cf); dead {
+			if _, still := fb.player.Cooling(user, f); !still {
+				fb.back(user, f)
+				return user, f
+			}
+		}
+	}
+	return cu, cf
+}
+
 // back makes f answer for itself again.
 func (fb *fallback) back(user string, f library.File) {
 	e := fb.entry(user, f)
@@ -169,17 +185,7 @@ func fromStart(r *http.Request) bool {
 // Play answers a request for f, with another copy of the song when f itself
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
-	cu, cf := fb.current(user, f)
-	if cu != user || cf.Remote != f.Remote {
-		// The copy that stood in has failed too, and the file itself may be
-		// had again: go back to it.
-		if _, dead := fb.player.Cooling(cu, cf); dead {
-			if _, still := fb.player.Cooling(user, f); !still {
-				fb.back(user, f)
-				cu, cf = user, f
-			}
-		}
-	}
+	cu, cf := fb.settled(user, f)
 	for n := 0; ; n++ {
 		answered, err := fb.player.Attempt(w, r, cu, cf)
 		if answered {
@@ -205,7 +211,7 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f 
 // is cooling and no other can take its place. Otherwise the copy to start is
 // returned.
 func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf library.File, reason string, unavailable bool) {
-	cu, cf = fb.current(user, f)
+	cu, cf = fb.settled(user, f)
 	reason, cooling := fb.player.Cooling(cu, cf)
 	if !cooling {
 		return cu, cf, "", false
