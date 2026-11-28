@@ -1130,24 +1130,6 @@ func (s *Server) Users(user string, f library.File) []string {
 	return out
 }
 
-// Arrived is whether any byte of f has reached the disk from any of its
-// sources: from then on a listener may hold part of it, and only the very
-// same bytes may follow.
-func (s *Server) Arrived(user string, f library.File) bool {
-	if _, ok := s.finished(user, f); ok {
-		return true
-	}
-	s.mu.Lock()
-	srcs := append([]Source(nil), s.state(user, f).sources...)
-	s.mu.Unlock()
-	for _, src := range srcs {
-		if s.partialSize(src) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // Play serves one file of a release, finished or still arriving.
 func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
 	if answered, err := s.Attempt(w, r, user, f); !answered {

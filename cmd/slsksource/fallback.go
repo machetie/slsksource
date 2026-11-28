@@ -17,8 +17,16 @@ import (
 // starts at the first byte is answered with another copy of the same song:
 // any user, any format, any size. The choice is remembered, so the requests
 // that follow for the same file are answered from the same copy. One answer
-// never carries bytes of two copies; a listener that asks for a later part
-// of the file after the move gets that part of the new copy.
+// never carries bytes of two copies.
+//
+// A listener that already holds the first part of the old copy must not be
+// given the rest of another one. Requests carry no listener identity, so the
+// rule is bounded: when the copy that was replaced had sent body bytes within
+// subSent before the move, a request that does not start at the first byte
+// and arrives within subGuard after the move is refused (502); the listener
+// then restarts from the first byte and gets the new copy whole. Outside
+// that window, or when the replaced copy had sent nothing, a later part is
+// served from the new copy (seeking inside a substituted song keeps working).
 
 // songPlayer is the part of serve.Server that fallback uses.
 type songPlayer interface {
@@ -47,6 +55,15 @@ const (
 	subTries = 2
 	// subFind bounds the search for another copy.
 	subFind = 8 * time.Second
+	// subNoneErr is how long a failed search (busy, timed out, slskd
+	// unreachable) is believed to mean "there is no other copy".
+	subNoneErr = 15 * time.Second
+	// subGuard is how long after a move a request for a later part of the
+	// file is refused, when the replaced copy had sent bytes.
+	subGuard = 30 * time.Second
+	// subSent is how recently before the move the replaced copy must have
+	// sent bytes for that refusal to apply.
+	subSent = 2 * time.Minute
 )
 
 type substitute struct {
@@ -54,8 +71,18 @@ type substitute struct {
 	user  string     // the copy in use ("" while it is the file itself)
 	file  library.File
 	tried map[string]bool
-	none  time.Time // when no other copy was found
+	none  time.Time     // when no other copy was found (or the search failed)
+	noneT time.Duration // how long none is believed
 	used  time.Time
+
+	sent     time.Time // when a copy last sent body bytes to a listener
+	replaced time.Time // sent as it was when the substitute was chosen
+	switched time.Time // when the substitute was chosen
+}
+
+// hopeless is whether "no other copy" is still believed. fb.mu is held.
+func (e *substitute) hopeless(now time.Time) bool {
+	return !e.none.IsZero() && now.Sub(e.none) < e.noneT
 }
 
 func (fb *fallback) clock() time.Time {
@@ -104,6 +131,9 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	e := fb.entry(user, f)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if ctx.Err() != nil {
+		return "", library.File{}, false // the listener has left
+	}
 	fb.mu.Lock()
 	if cu, cf := e.user, e.file; cu != "" && (cu != failedUser || cf.Remote != failedFile.Remote) {
 		fb.mu.Unlock()
@@ -118,7 +148,7 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	for _, u := range asked {
 		e.tried[u] = true
 	}
-	recently := !e.none.IsZero() && fb.clock().Sub(e.none) < subNone
+	recently := e.hopeless(fb.clock())
 	skip := map[string]bool{}
 	for u := range e.tried {
 		skip[u] = true
@@ -135,18 +165,20 @@ func (fb *fallback) next(ctx context.Context, user string, f library.File, faile
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
 	if err != nil {
-		// Not asked again for a while either: a search is not free.
-		e.none = fb.clock()
+		// A failed search says little (busy, timed out, slskd away): believed
+		// only briefly.
+		e.none, e.noneT = fb.clock(), subNoneErr
 		log.Printf("slsksource: %s: looking for another copy: %v", path.Base(f.Path), err)
 		return "", library.File{}, false
 	}
 	if len(copies) == 0 {
-		e.none = fb.clock()
+		e.none, e.noneT = fb.clock(), subNone
 		log.Printf("slsksource: %s: no other copy of the song was found", path.Base(f.Path))
 		return "", library.File{}, false
 	}
 	c := copies[0]
 	e.user, e.file = c.User, c.File
+	e.switched, e.replaced = fb.clock(), e.sent
 	log.Printf("slsksource: %s cannot be had from %s; playing another copy instead: %s from %s (%d bytes)",
 		path.Base(f.Path), failedUser, path.Base(strings.ReplaceAll(c.File.Remote, `\`, "/")), c.User, c.File.Size)
 	return c.User, c.File, true
@@ -160,20 +192,45 @@ func (fb *fallback) settled(user string, f library.File) (string, library.File) 
 	if cu != user || cf.Remote != f.Remote {
 		if _, dead := fb.player.Cooling(cu, cf); dead {
 			if _, still := fb.player.Cooling(user, f); !still {
-				fb.back(user, f)
-				return user, f
+				return fb.back(user, f, cu, cf)
 			}
 		}
 	}
 	return cu, cf
 }
 
-// back makes f answer for itself again.
-func (fb *fallback) back(user string, f library.File) {
+// back makes f answer for itself again, if the entry still names the dead
+// copy (dead, dfile). It returns the copy that answers for f afterwards. A
+// search holds e.mu for seconds: an open does not wait for it, the entry is
+// left alone then.
+func (fb *fallback) back(user string, f library.File, dead string, dfile library.File) (string, library.File) {
+	e := fb.entry(user, f)
+	if !e.mu.TryLock() {
+		return fb.current(user, f)
+	}
+	defer e.mu.Unlock()
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if e.user == dead && e.file.Remote == dfile.Remote {
+		e.tried[dead] = true
+		e.user, e.file = "", library.File{}
+	}
+	if e.user != "" {
+		return e.user, e.file
+	}
+	return user, f
+}
+
+// held is whether a request for a later part of f must be refused because
+// the listener may hold the start of the copy that was replaced.
+func (fb *fallback) held(user string, f library.File) bool {
 	e := fb.entry(user, f)
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
-	e.user, e.file = "", library.File{}
+	if e.user == "" || e.replaced.IsZero() || e.switched.IsZero() {
+		return false
+	}
+	return fb.clock().Sub(e.switched) < subGuard && e.switched.Sub(e.replaced) <= subSent
 }
 
 // fromStart is whether the request asks for the file from its first byte.
@@ -186,9 +243,19 @@ func fromStart(r *http.Request) bool {
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
 	cu, cf := fb.settled(user, f)
+	if !fromStart(r) && fb.held(user, f) {
+		http.Error(w, "the song has just moved to another copy; start it again from the first byte", http.StatusBadGateway)
+		return
+	}
 	for n := 0; ; n++ {
 		answered, err := fb.player.Attempt(w, r, cu, cf)
 		if answered {
+			if r.Method != http.MethodHead {
+				e := fb.entry(user, f)
+				fb.mu.Lock()
+				e.sent = fb.clock()
+				fb.mu.Unlock()
+			}
 			return
 		}
 		// Only a copy that has been given up on is replaced: one that is
@@ -218,7 +285,7 @@ func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf libr
 	}
 	e := fb.entry(user, f)
 	fb.mu.Lock()
-	hopeless := !e.none.IsZero() && fb.clock().Sub(e.none) < subNone
+	hopeless := e.hopeless(fb.clock())
 	fb.mu.Unlock()
 	if hopeless {
 		return cu, cf, reason, true

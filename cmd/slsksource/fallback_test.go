@@ -44,12 +44,6 @@ func (p *fakePlayer) Attempt(w http.ResponseWriter, r *http.Request, user string
 	return true, nil
 }
 
-func (p *fakePlayer) Arrived(user string, f library.File) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.arrived[user]
-}
-
 func (p *fakePlayer) Cooling(user string, f library.File) (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -387,5 +381,210 @@ func TestFallbackNeverTakesAUserTheFailedPlayAlreadyAsks(t *testing.T) {
 	fd := &finder{copies: []library.Copy{copyOf("bob"), copyOf("carol")}}
 	if w := do(newFB(p, fd), "", false); w.Code != 200 || p.tried() != "alice,carol" {
 		t.Errorf("%d tried=%s", w.Code, p.tried())
+	}
+}
+
+func clockFB(p *fakePlayer, fd *finder) (*fallback, *time.Time) {
+	now := time.Unix(1_800_000_000, 0)
+	fb := newFB(p, fd)
+	fb.now = func() time.Time { return now }
+	return fb, &now
+}
+
+// alice sends bytes, then dies; the next request from the start moves the
+// song to bob.
+func switchedAfterBytes(t *testing.T) (*fakePlayer, *fallback, *time.Time) {
+	p := &fakePlayer{works: map[string]bool{"alice": true, "bob": true}}
+	fb, now := clockFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	if w := do(fb, "", false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	*now = now.Add(10 * time.Second)
+	p.mu.Lock()
+	p.works["alice"] = false
+	p.cooling = map[string]string{"alice": "gone"}
+	p.mu.Unlock()
+	if w := do(fb, "", false); w.Code != 200 || !strings.Contains(w.Body.String(), "bob") {
+		t.Fatalf("switch: %d %q", w.Code, w.Body.String())
+	}
+	return p, fb, now
+}
+
+func TestFallbackLaterPartRightAfterAMoveIsRefusedWhenTheOldCopySentBytes(t *testing.T) {
+	_, fb, now := switchedAfterBytes(t)
+	*now = now.Add(10 * time.Second)
+	w := do(fb, "bytes=5-", false)
+	if w.Code != 502 || strings.Contains(w.Body.String(), "bytes from") {
+		t.Errorf("inside the window: %d %q", w.Code, w.Body.String())
+	}
+	if w := do(fb, "", false); w.Code != 200 {
+		t.Errorf("from the start is served: %d", w.Code)
+	}
+	*now = now.Add(subGuard)
+	if w := do(fb, "bytes=5-", false); w.Code != 200 || !strings.Contains(w.Body.String(), "bob") {
+		t.Errorf("after the window: %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestFallbackLaterPartIsServedWhenTheOldCopyBytesAreOld(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"alice": true, "bob": true}}
+	fb, now := clockFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	do(fb, "", false)
+	*now = now.Add(subSent + time.Minute)
+	p.mu.Lock()
+	p.works["alice"] = false
+	p.mu.Unlock()
+	do(fb, "", false)
+	if w := do(fb, "bytes=5-", false); w.Code != 200 {
+		t.Errorf("%d", w.Code)
+	}
+}
+
+func TestFallbackLaterPartIsServedWhenTheOldCopyNeverSent(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}}
+	fb, _ := clockFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	if w := do(fb, "", false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if w := do(fb, "bytes=5-", false); w.Code != 200 || !strings.Contains(w.Body.String(), "bob") {
+		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+}
+
+// back must not erase a substitute chosen while it was deciding.
+func TestFallbackBackKeepsASubstituteChosenMeanwhile(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}}
+	fb, _ := clockFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	do(fb, "", false) // alice -> bob
+	// settled judged carol dead earlier; the entry names bob now.
+	u, f := fb.back("alice", orig, "carol", copyOf("carol").File)
+	if u != "bob" || f.Remote != `x\bob.mp3` {
+		t.Errorf("back returned %s %+v", u, f)
+	}
+	if cu, _ := fb.current("alice", orig); cu != "bob" {
+		t.Errorf("entry now names %s", cu)
+	}
+	// the copy it names being dead, back clears it and marks it tried.
+	if u, _ := fb.back("alice", orig, "bob", copyOf("bob").File); u != "alice" {
+		t.Errorf("back to the file: %s", u)
+	}
+	if !fb.entry("alice", orig).tried["bob"] {
+		t.Error("the dead copy is not marked tried")
+	}
+}
+
+// While a search holds the entry, back leaves it alone and does not wait.
+func TestFallbackBackDoesNotWaitForASearch(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}}
+	fb, _ := clockFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	do(fb, "", false)
+	e := fb.entry("alice", orig)
+	e.mu.Lock()
+	done := make(chan string, 1)
+	go func() { u, _ := fb.back("alice", orig, "bob", copyOf("bob").File); done <- u }()
+	select {
+	case u := <-done:
+		if u != "bob" {
+			t.Errorf("returned %s", u)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("back waited for the entry")
+	}
+	e.mu.Unlock()
+}
+
+func TestFallbackConcurrentSettleAndSearchStress(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"alice": true, "bob": true, "carol": true}}
+	fd := &finder{copies: []library.Copy{copyOf("bob"), copyOf("carol")}, delay: time.Millisecond}
+	fb := newFB(p, fd)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for n := 0; n < 100; n++ {
+				switch (i + n) % 4 {
+				case 0:
+					do(fb, "", false)
+				case 1:
+					do(fb, "bytes=9-", false)
+				case 2:
+					fb.Unavailable("alice", orig)
+				default:
+					p.mu.Lock()
+					if n%8 < 4 {
+						p.cooling = map[string]string{"bob": "gone"}
+					} else {
+						p.cooling = nil
+					}
+					p.mu.Unlock()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestFallbackSearchErrorIsBelievedBrieflyEmptySearchLonger(t *testing.T) {
+	p := &fakePlayer{cooling: map[string]string{"alice": "refused"}}
+	fd := &finder{err: errors.New("search slot busy")}
+	fb, now := clockFB(p, fd)
+	do(fb, "", false)
+	if _, _, _, un := fb.Unavailable("alice", orig); !un {
+		t.Error("just after an error: unavailable")
+	}
+	*now = now.Add(subNoneErr - time.Second)
+	do(fb, "", false)
+	if fd.n() != 1 {
+		t.Errorf("searched within 15s: %d", fd.n())
+	}
+	*now = now.Add(2 * time.Second)
+	if _, _, _, un := fb.Unavailable("alice", orig); un {
+		t.Error("after 15s an error is not believed")
+	}
+	do(fb, "", false)
+	if fd.n() != 2 {
+		t.Errorf("retry after 15s: %d", fd.n())
+	}
+	// an empty search is believed 2 minutes
+	fd.mu.Lock()
+	fd.err = nil
+	fd.mu.Unlock()
+	*now = now.Add(subNoneErr + time.Second)
+	do(fb, "", false)
+	if fd.n() != 3 {
+		t.Fatalf("empty search: %d", fd.n())
+	}
+	*now = now.Add(time.Minute)
+	do(fb, "", false)
+	if _, _, _, un := fb.Unavailable("alice", orig); !un || fd.n() != 3 {
+		t.Errorf("empty believed for 2 min: un=%v n=%d", un, fd.n())
+	}
+	*now = now.Add(61 * time.Second)
+	if _, _, _, un := fb.Unavailable("alice", orig); un {
+		t.Error("after 2 min")
+	}
+	do(fb, "", false)
+	if fd.n() != 4 {
+		t.Errorf("after 2 min: %d", fd.n())
+	}
+}
+
+func TestFallbackNextWithACancelledContextDoesNotSearch(t *testing.T) {
+	fd := &finder{copies: []library.Copy{copyOf("bob")}}
+	fb := newFB(&fakePlayer{}, fd)
+	ctx, cancel := context.WithCancel(context.Background())
+	e := fb.entry("alice", orig)
+	e.mu.Lock() // a search is running; the request waits, then its listener leaves
+	done := make(chan bool, 1)
+	go func() {
+		_, _, ok := fb.next(ctx, "alice", orig, "alice", orig)
+		done <- ok
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	e.mu.Unlock()
+	if ok := <-done; ok || fd.n() != 0 {
+		t.Errorf("ok=%v searches=%d", ok, fd.n())
 	}
 }
