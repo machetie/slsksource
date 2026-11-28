@@ -63,6 +63,7 @@ type Searcher struct {
 	mu      sync.Mutex
 	entries map[string]*entry
 	started []time.Time
+	stems   map[string]stemAnswers
 
 	// down is set while slskd is known to be logged out of Soulseek: until
 	// downUntil a new search fails at once with downErr instead of asking

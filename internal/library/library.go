@@ -449,3 +449,6 @@ func squashName(p string) string {
 	}
 	return b.String()
 }
+
+// Audio is whether ext (lower case, with its dot) is an audio file's.
+func Audio(ext string) bool { return audioExt[ext] }

@@ -104,6 +104,8 @@ func main() {
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
 	}
 
+	songs := &fallback{player: player, find: searcher.Alternates}
+
 	var man sdk.Manifest
 	if err := json.Unmarshal(manifestJSON, &man); err != nil {
 		log.Fatalf("slsksource: manifest: %v", err)
@@ -211,7 +213,8 @@ func main() {
 				}
 				// A file whose uploaders all failed lately is not asked for again:
 				// say so now, so Ether can pick another source.
-				if reason, cooling := player.Cooling(r.User, r.Files[idx]); cooling {
+				user, file, reason, unavailable := songs.Unavailable(r.User, r.Files[idx])
+				if unavailable {
 					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", r.Files[idx].Path, reason))
 				}
 				// The download starts now, in its own time: Ether wants the URL
@@ -219,10 +222,14 @@ func main() {
 				go func(f library.File) {
 					sctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 					defer cancel()
-					if err := player.Start(sctx, r.User, f); err != nil {
+					// A cooling file is left to the play, which looks for another copy.
+					if _, cooling := player.Cooling(user, f); cooling {
+						return
+					}
+					if err := player.Start(sctx, user, f); err != nil {
 						log.Printf("slsksource: open %s: %v", req.StreamID, err)
 					}
-				}(r.Files[idx])
+				}(file)
 				return sdk.OpenStreamResponse{URL: fmt.Sprintf("%s/play/%s/%d", playBase, r.ID, idx)}, nil
 			},
 			Health: func(c *sdk.Context) (sdk.HealthResponse, error) {
@@ -256,7 +263,7 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
-		player.Play(w, r, rel.User, rel.Files[n])
+		songs.Play(w, r, rel.User, rel.Files[n])
 	}
 	mux.HandleFunc("GET /play/{id}/{n}", servePlay)
 	mux.HandleFunc("HEAD /play/{id}/{n}", servePlay)

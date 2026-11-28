@@ -1049,26 +1049,28 @@ func parseRange(h string, size int64) (start, end int64, ok bool) {
 	return start, end, kind == rangePartial
 }
 
-// Play serves one file of a release, finished or still arriving.
-func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
+// Attempt answers one request for f like Play, except that when nothing could
+// be sent (the download could not be started, or no byte arrived) it writes
+// no response and returns answered false with the reason, so the caller may
+// answer with another copy of the song instead.
+func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (answered bool, err error) {
 	ext := strings.ToLower(path.Ext(f.Path))
 	if m := mimeByExt[ext]; m != "" {
 		w.Header().Set("Content-Type", m)
 	}
 	if p, ok := s.finished(user, f); ok {
 		http.ServeFile(w, r, p)
-		return
+		return true, nil
 	}
 	sctx, stop := context.WithTimeout(r.Context(), s.openLimit())
-	err := s.Start(sctx, user, f)
+	err = s.Start(sctx, user, f)
 	stop()
 	if err != nil {
-		http.Error(w, "the download could not be started: "+err.Error(), http.StatusBadGateway)
 		var cool *CoolingError
 		if !errors.As(err, &cool) { // the cool-down was logged when it began
 			log.Printf("slsksource: play: start: %v", err)
 		}
-		return
+		return false, fmt.Errorf("the download could not be started: %w", err)
 	}
 	start, end := int64(0), f.Size-1
 	status := http.StatusOK
@@ -1078,7 +1080,7 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 		case rangeRefused:
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", f.Size))
 			http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
-			return
+			return true, nil
 		case rangePartial:
 			start, end, status = st, en, http.StatusPartialContent
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, f.Size))
@@ -1088,7 +1090,7 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
 	if r.Method == http.MethodHead {
 		w.WriteHeader(status)
-		return
+		return true, nil
 	}
 	wrote := false
 	err = s.copyGrowing(r.Context(), user, f, start, end, func(b []byte) error {
@@ -1102,13 +1104,40 @@ func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f lib
 		}
 		return werr
 	})
+	if err != nil && !errors.Is(err, context.Canceled) && r.Context().Err() == nil && !listenerLeft(err) {
+		log.Printf("slsksource: play %s: %v", path.Base(f.Path), err)
+	}
 	if err != nil && !wrote {
 		w.Header().Del("Content-Length")
 		w.Header().Del("Content-Range")
-		http.Error(w, "the file did not arrive", http.StatusBadGateway)
+		w.Header().Del("Accept-Ranges")
+		return false, errors.New("the file did not arrive")
 	}
-	if err != nil && !errors.Is(err, context.Canceled) && r.Context().Err() == nil && !listenerLeft(err) {
-		log.Printf("slsksource: play %s: %v", path.Base(f.Path), err)
+	return true, err
+}
+
+// Arrived is whether any byte of f has reached the disk from any of its
+// sources: from then on a listener may hold part of it, and only the very
+// same bytes may follow.
+func (s *Server) Arrived(user string, f library.File) bool {
+	if _, ok := s.finished(user, f); ok {
+		return true
+	}
+	s.mu.Lock()
+	srcs := append([]Source(nil), s.state(user, f).sources...)
+	s.mu.Unlock()
+	for _, src := range srcs {
+		if s.partialSize(src) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Play serves one file of a release, finished or still arriving.
+func (s *Server) Play(w http.ResponseWriter, r *http.Request, user string, f library.File) {
+	if answered, err := s.Attempt(w, r, user, f); !answered {
+		http.Error(w, err.Error(), http.StatusBadGateway)
 	}
 }
 
