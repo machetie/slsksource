@@ -326,9 +326,15 @@ func init() {
 	}
 }
 
-// genreModifier are words that only qualify a genre shelf ("Hard Rock", "Death
-// Metal"); alone they may be a band ("Black", "Doom").
-var genreModifier = wordSet("hard soft heavy death black thrash doom power prog progressive post glam roll")
+// genrePhrase are compound genre and shelf names, matched whole: a band may
+// share one word with them ("The Heavy", "Black Gold", "Black Sabbath").
+var genrePhrase = map[string]bool{}
+
+func init() {
+	for _, g := range []string{"hard rock", "soft rock", "classic rock", "prog rock", "progressive rock", "post rock", "glam rock", "punk rock", "garage rock", "rock and roll", "rock n roll", "heavy metal", "death metal", "black metal", "thrash metal", "doom metal", "power metal", "progressive house"} {
+		genrePhrase[g] = true
+	}
+}
 
 var discToken = regexp.MustCompile(`^((cd|disc|disk)\d*|\d0s|(19|20)\d0s)$`)
 
@@ -347,14 +353,8 @@ func genericPhrase(tok []string) bool {
 			return false // "R.E.M.", "N.W.A"
 		}
 	}
-	if len(tok) > 1 {
-		shelf := true
-		for _, w := range tok {
-			shelf = shelf && (genericWord[w] || genreModifier[w])
-		}
-		if shelf {
-			return true // "Hard Rock", "Death Metal", "Rock and Roll"
-		}
+	if len(tok) > 1 && genrePhrase[strings.Join(tok, " ")] {
+		return true // "Hard Rock", "Death Metal", "Rock and Roll"
 	}
 	for _, w := range tok {
 		if genericWord[w] || discToken.MatchString(w) || strings.Trim(w, "0123456789") == "" || utf8.RuneCountInString(w) < 2 {
@@ -526,14 +526,26 @@ func unitKeysOf(tok []string) []string {
 	return keys
 }
 
+// wholeKey is the key of the whole piece alone (no part of an "A & B" list), for
+// names that hold commas: "Crosby, Stills, Nash & Young" is that band, never
+// "Crosby, Stills & Nash".
+func wholeKey(tok []string) []string {
+	if keys := unitKeysOf(tok); len(keys) > 0 {
+		return keys[:1]
+	}
+	return nil
+}
+
 // unitKeys are the keys of the units of a folder name or a whole text: each
 // piece (cut at spaced dashes, brackets and commas); a piece without spaces
 // is also cut at its dashes, as scene names are ("Adele-25-WEB-2015-GRP").
 func unitKeys(raw string) []string {
 	var keys []string
-	for _, piece := range bandSplit.Split(leet(raw), -1) {
-		if strings.Contains(piece, ",") {
-			keys = append(keys, unitKeysOf(tokensOf(piece))...)
+	if strings.Contains(raw, ",") {
+		for _, piece := range bandSplit.Split(leet(raw), -1) {
+			if strings.Contains(piece, ",") {
+				keys = append(keys, wholeKey(tokensOf(piece))...)
+			}
 		}
 	}
 	for _, piece := range pieceSplit.Split(leet(raw), -1) {
@@ -686,7 +698,7 @@ func (p *prepared) namedBy(cand string) bool {
 	}
 	if strings.Contains(songName(cand), ",") {
 		for _, piece := range nameWithoutTitleBy(bandSplit, cand, p.title) {
-			if anyKey(p.ph, unitKeysOf(piece)) {
+			if anyKey(p.ph, wholeKey(piece)) {
 				return true
 			}
 		}

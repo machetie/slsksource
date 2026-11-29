@@ -61,3 +61,36 @@ func TestR4Shelves(t *testing.T) {
 		t.Error("Black Sabbath under Heavy Metal")
 	}
 }
+
+func TestR4RealBandsStayArtists(t *testing.T) {
+	for _, b := range []string{"The Heavy", "The Heavy Heavy", "Black Gold", "Black Country", "Black Death", "Black Rock"} {
+		own := `a\Garage Rock\` + b + `\Great Vengeance\01 Short Change Hero.flac`
+		rel := ReleaseArtists(b + " - Great Vengeance [FLAC]")
+		if SameSongBy(rel, r4File(own), `b\Garage Rock\The Black Keys\Short Change Hero.mp3`, 0) {
+			t.Errorf("%q: other band under shelf accepted", b)
+		}
+		if got := artistsOf(r4File(own)); len(got) != 1 || got[0] != b {
+			t.Errorf("%q: artistsOf = %q", b, got)
+		}
+		f := r4File(`a\` + b + `\The House That Dirt Built\01 How You Like Me Now.flac`)
+		if !SameSongBy(ReleaseArtists(b+" - The House That Dirt Built [FLAC]"), f, `b\`+b+`\Greatest\How You Like Me Now.mp3`, 0) {
+			t.Errorf("%q: own band file refused", b)
+		}
+	}
+	for _, g := range []string{"Garage Rock", "Punk Rock", "Classic Rock", "Doom Metal", "Glam Rock", "rock n roll", "Progressive House"} {
+		f := r4File(`a\` + g + `\Back in Black\01 Hells Bells.flac`)
+		if SameSong(f, `b\music\`+g+`\Other Album\01 Hells Bells.flac`, 0) {
+			t.Errorf("%q read as artist", g)
+		}
+	}
+}
+
+func TestR4CommaRunSpansWholeGroup(t *testing.T) {
+	f := r4File(`a\x\03 Wooden Ships.flac`)
+	if SameSongBy([]string{"Crosby, Stills & Nash"}, f, `b\Crosby, Stills, Nash & Young\4 Way Street\Wooden Ships.mp3`, 0) {
+		t.Error("CSN must not match CSNY folder")
+	}
+	if SameSongBy([]string{"Crosby, Stills & Nash"}, f, `b\Misc\Crosby, Stills, Nash & Young - Wooden Ships.mp3`, 0) {
+		t.Error("CSN must not match CSNY file name")
+	}
+}
