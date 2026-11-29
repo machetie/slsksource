@@ -19,7 +19,10 @@ func r5Artists(rel, own string) []string {
 // finding 1): the shelf's joined key must not match the same shelf on
 // another peer, in a folder or in a file name.
 func TestR5CommaGenreShelves(t *testing.T) {
-	shelves := []string{"Stoner Rock, Doom", "Shoegaze, Grunge", "Britpop, Grunge", "Synthwave, Darkwave", "Nu Metal, Grunge", "Hardcore, Grindcore", "Dream Pop, Shoegaze", "Shoegaze, Dream Pop"}
+	shelves := []string{"Stoner Rock, Doom", "Shoegaze, Grunge", "Britpop, Grunge", "Synthwave, Darkwave", "Nu Metal, Grunge", "Hardcore, Grindcore", "Dream Pop, Shoegaze", "Shoegaze, Dream Pop",
+		// review r5, finding 1: shelves of ordinary words, and more genres
+		"Experimental, Noise", "Noise, Drone", "Hardcore Punk, Crust", "Lounge, Chill", "Swing, Jive", "Garage, Surf",
+		"Avant Garde, Experimental", "Breakcore, Gabber", "Phonk, Drift", "Christmas, Holiday", "Instrumental, Acoustic"}
 	type c struct{ rel, own, cand string }
 	for _, s := range shelves {
 		flat := strings.ReplaceAll(s, ",", "")
@@ -76,7 +79,9 @@ func TestR5CommaBandsStay(t *testing.T) {
 	}
 	// A title holding a comma ("Swing, Swing") leaves the comma band in the
 	// file name an artist.
-	for _, x := range []struct{ a, title string }{{"Earth, Wind & Fire", "Roots, Branches"}, {"Earth, Wind & Fire", "Swing, Swing"}, {"Crosby, Stills, Nash & Young", "Noise, Surf"}} {
+	// Nor does a bracket holding one (review r5, finding 3).
+	for _, x := range []struct{ a, title string }{{"Earth, Wind & Fire", "Roots, Branches"}, {"Earth, Wind & Fire", "Swing, Swing"}, {"Crosby, Stills, Nash & Young", "Noise, Surf"},
+		{"Earth, Wind & Fire", "Doom, Gloom"}, {"Earth, Wind & Fire", "Song (Club Mix, Dub)"}, {"Earth, Wind & Fire", "Song (Vocal, Dub)"}, {"Crosby, Stills, Nash & Young", "Ohio (Live, Electro)"}} {
 		f := r4File(`a\x\01 ` + x.title + `.flac`)
 		p := prepare([]string{x.a}, f)
 		cand := `b\Misc\` + x.a + ` - ` + x.title + `.mp3`

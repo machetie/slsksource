@@ -403,11 +403,11 @@ var commaGenre = map[string]bool{}
 func init() {
 	for _, g := range []string{
 		// rock, punk and metal
-		"shoegaze", "grunge", "post grunge", "britpop", "madchester", "dream pop", "noise pop", "jangle pop", "power pop", "pop punk", "post punk", "postpunk", "new wave", "no wave", "coldwave", "darkwave", "dark wave", "goth", "gothic", "gothic rock", "deathrock", "emo", "screamo", "hardcore", "post hardcore", "posthardcore", "grindcore", "deathcore", "mathcore", "crust punk", "powerviolence", "math rock", "noise rock", "art rock", "alt rock", "space rock", "psych", "psych rock", "psychedelic", "psychedelic rock", "psychedelia", "krautrock", "surf rock", "rockabilly", "psychobilly", "southern rock", "stoner", "stoner rock", "stoner metal", "desert rock", "sludge", "sludge metal", "doom", "nu metal", "alt metal", "groove metal", "speed metal", "thrash", "gothic metal", "symphonic metal", "folk metal", "viking metal", "industrial", "industrial metal", "djent", "post metal", "slowcore", "sadcore", "yacht rock",
+		"shoegaze", "grunge", "post grunge", "britpop", "madchester", "dream pop", "noise pop", "jangle pop", "power pop", "pop punk", "post punk", "postpunk", "new wave", "no wave", "coldwave", "darkwave", "dark wave", "goth", "gothic", "gothic rock", "deathrock", "emo", "screamo", "hardcore", "post hardcore", "posthardcore", "grindcore", "deathcore", "mathcore", "crust", "crust punk", "powerviolence", "oi", "math rock", "noise rock", "noise", "art rock", "alt rock", "space rock", "psych", "psych rock", "psychedelic", "psychedelic rock", "psychedelia", "krautrock", "surf", "surf rock", "rockabilly", "psychobilly", "southern rock", "stoner", "stoner rock", "stoner metal", "desert rock", "sludge", "sludge metal", "doom", "drone", "nu metal", "alt metal", "groove metal", "speed metal", "thrash", "gothic metal", "symphonic metal", "folk metal", "viking metal", "industrial", "industrial metal", "djent", "post metal", "slowcore", "sadcore", "twee", "yacht rock",
 		// electronic
-		"idm", "synthpop", "synth pop", "electropop", "electro", "ebm", "synthwave", "retrowave", "outrun", "vaporwave", "chillwave", "chillout", "chill out", "downtempo", "trip hop", "triphop", "breakbeat", "uk garage", "grime", "hardstyle", "eurodance", "nu disco", "deep house", "tech house", "acid house", "glitch", "lofi", "lo fi", "chiptune", "psytrance", "hard trance", "new age",
+		"idm", "synthpop", "synth pop", "electropop", "electro", "ebm", "synthwave", "retrowave", "outrun", "vaporwave", "chillwave", "chillout", "chill out", "downtempo", "trip hop", "triphop", "breakbeat", "breaks", "jungle", "garage", "uk garage", "grime", "hardstyle", "eurodance", "nu disco", "deep house", "tech house", "acid house", "minimal", "glitch", "lofi", "lo fi", "chiptune", "psytrance", "goa", "hard trance", "new age",
 		// soul, jazz and the rest
-		"motown", "northern soul", "neo soul", "doo wop", "big band", "bebop", "hard bop", "cool jazz", "free jazz", "acid jazz", "smooth jazz", "jazz fusion", "bossa nova", "samba", "salsa", "cumbia", "reggaeton", "dancehall", "dub", "afrobeat", "afrobeats", "highlife", "flamenco", "fado", "chanson", "schlager", "bluegrass", "americana", "honky tonk", "alt country", "singer songwriter", "easy listening", "exotica",
+		"motown", "northern soul", "neo soul", "doo wop", "swing", "big band", "bebop", "hard bop", "cool jazz", "free jazz", "acid jazz", "smooth jazz", "fusion", "jazz fusion", "bossa nova", "samba", "salsa", "cumbia", "reggaeton", "dancehall", "dub", "roots", "afrobeat", "afrobeats", "highlife", "flamenco", "fado", "chanson", "schlager", "bluegrass", "americana", "honky tonk", "alt country", "singer songwriter", "easy listening", "lounge", "exotica", "experimental", "avant garde", "avantgarde", "breakcore", "gabber", "phonk", "christmas", "xmas", "holiday", "holidays", "instrumental", "acoustic",
 	} {
 		commaGenre[g] = true
 	}
@@ -585,16 +585,6 @@ func unitKeysOf(tok []string) []string {
 	return keys
 }
 
-// anyCommaShelf is whether a comma-holding piece of name has a generic part.
-func anyCommaShelf(name string) bool {
-	for _, piece := range bandSplit.Split(name, -1) {
-		if strings.Contains(piece, ",") && anyGenericPart(piece) {
-			return true
-		}
-	}
-	return false
-}
-
 // wholeKey is the key of the whole piece alone (no part of an "A & B" list), for
 // names that hold commas: "Crosby, Stills, Nash & Young" is that band, never
 // "Crosby, Stills & Nash".
@@ -664,17 +654,26 @@ func nameWithoutTitle(cand string, title []string) [][]string {
 
 // nameWithoutTitleBy is nameWithoutTitle with the pieces cut by split.
 func nameWithoutTitleBy(split *regexp.Regexp, cand string, title []string) [][]string {
+	out, _ := namePieces(split, cand, title)
+	return out
+}
+
+// namePieces is nameWithoutTitleBy, with the text of the split piece (as
+// written, commas kept) each of its pieces lies in.
+func namePieces(split *regexp.Regexp, cand string, title []string) ([][]string, []string) {
 	name := leet(songName(cand))
 	if len(tokensOf(trackNo.ReplaceAllString(name, ""))) > 0 {
 		name = trackNo.ReplaceAllString(name, "")
 	}
 	name = strings.ReplaceAll(name, "_", " ")
 	var flat []string
-	var cut []bool // a piece starts at this word
+	var cut []bool  // a piece starts at this word
+	var in []string // the split piece this word is in
 	for _, piece := range split.Split(name, -1) {
 		for i, w := range tokensOf(piece) {
 			flat = append(flat, w)
 			cut = append(cut, i == 0)
+			in = append(in, piece)
 		}
 	}
 	drop := make([]bool, len(flat))
@@ -693,6 +692,7 @@ func nameWithoutTitleBy(split *regexp.Regexp, cand string, title []string) [][]s
 		}
 	}
 	var out [][]string
+	var from []string
 	fresh := true
 	for i, w := range flat {
 		if drop[i] {
@@ -701,11 +701,12 @@ func nameWithoutTitleBy(split *regexp.Regexp, cand string, title []string) [][]s
 		}
 		if fresh || cut[i] {
 			out = append(out, nil)
+			from = append(from, in[i])
 		}
 		fresh = false
 		out[len(out)-1] = append(out[len(out)-1], w)
 	}
-	return out
+	return out, from
 }
 
 // titleOf are the words of f's song title: its name's words, less the
@@ -765,8 +766,15 @@ func (p *prepared) namedBy(cand string) bool {
 			return true
 		}
 	}
-	if name := leet(songName(cand)); strings.Contains(name, ",") && !anyCommaShelf(name) {
-		for _, piece := range nameWithoutTitleBy(bandSplit, cand, p.title) {
+	if name := leet(songName(cand)); strings.Contains(name, ",") {
+		// Only the artist's place counts: a comma shelf there ("Noise,
+		// Drone - Song") names nobody, a comma in the title or in a bracket
+		// ("Song (Club Mix, Dub)") says nothing about the artist.
+		pieces, from := namePieces(bandSplit, cand, p.title)
+		for i, piece := range pieces {
+			if strings.Contains(from[i], ",") && anyGenericPart(from[i]) {
+				continue
+			}
 			if anyKey(p.ph, wholeKey(piece)) {
 				return true
 			}
