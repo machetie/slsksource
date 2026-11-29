@@ -195,6 +195,9 @@ var (
 	versionNum   = regexp.MustCompile(`^v\d+$`)
 	spacedSplit  = regexp.MustCompile(`\s+[-–—]\s+`)
 	pieceSplit   = regexp.MustCompile(`\s+[-–—]\s+|[\[\](),;]`)
+	// bandSplit is pieceSplit without the comma, so an artist whose name holds
+	// commas ("Earth, Wind & Fire") is one unit.
+	bandSplit = regexp.MustCompile(`\s+[-–—]\s+|[\[\]();]`)
 )
 
 // versionNotes are the notes of the paths that name a version, from their
@@ -318,10 +321,14 @@ func bracketNote(ws []string) (string, bool) {
 var genericWord = map[string]bool{}
 
 func init() {
-	for _, w := range strings.Fields("music musik musica mp3 mp3s flac lossless lossy album albums audio download downloads soulseek slsk complete share shared media library artist artists soundtrack soundtracks ost osts single singles ep compilation compilations various va new incoming hires web cd cdrip vinyl rip bit kbps khz the and of a an greatest hits best gold collection collections anthology essentials essential discography unknown misc miscellaneous unsorted other top my folder temp tmp sorted finished archive backup songs tracks track bands torrents torrent itunes spotify youtube phone usb desktop documents hires hi res classics classic rock pop jazz blues soul funk rnb hip hop hiphop rap trap metal punk indie alternative folk country classical opera electronic electronica edm dance techno house trance dnb drum bass dubstep ambient reggae ska latin world gospel disco oldies kpop jpop hits") {
+	for _, w := range strings.Fields("music musik musica mp3 mp3s flac lossless lossy album albums audio download downloads soulseek slsk complete share shared media library artist artists soundtrack soundtracks ost osts single singles ep compilation compilations various va new incoming hires web cd cdrip vinyl rip bit kbps khz the and of a an greatest hits best gold collection collections anthology essentials essential discography unknown misc miscellaneous unsorted other top my folder temp tmp sorted finished archive backup songs tracks track bands torrents torrent itunes spotify youtube phone usb desktop documents hires hi res classics classic rock pop jazz blues soul funk rnb hip hop hiphop rap trap metal punk indie alternative folk country classical opera electronic electronica edm dance techno house trance dnb drum bass dubstep ambient reggae ska latin world gospel disco oldies kpop jpop hits favorites favourites faves metalcore") {
 		genericWord[w] = true
 	}
 }
+
+// genreModifier are words that only qualify a genre shelf ("Hard Rock", "Death
+// Metal"); alone they may be a band ("Black", "Doom").
+var genreModifier = wordSet("hard soft heavy death black thrash doom power prog progressive post glam roll")
 
 var discToken = regexp.MustCompile(`^((cd|disc|disk)\d*|\d0s|(19|20)\d0s)$`)
 
@@ -338,6 +345,15 @@ func genericPhrase(tok []string) bool {
 		}
 		if letters {
 			return false // "R.E.M.", "N.W.A"
+		}
+	}
+	if len(tok) > 1 {
+		shelf := true
+		for _, w := range tok {
+			shelf = shelf && (genericWord[w] || genreModifier[w])
+		}
+		if shelf {
+			return true // "Hard Rock", "Death Metal", "Rock and Roll"
 		}
 	}
 	for _, w := range tok {
@@ -515,6 +531,11 @@ func unitKeysOf(tok []string) []string {
 // is also cut at its dashes, as scene names are ("Adele-25-WEB-2015-GRP").
 func unitKeys(raw string) []string {
 	var keys []string
+	for _, piece := range bandSplit.Split(leet(raw), -1) {
+		if strings.Contains(piece, ",") {
+			keys = append(keys, unitKeysOf(tokensOf(piece))...)
+		}
+	}
 	for _, piece := range pieceSplit.Split(leet(raw), -1) {
 		keys = append(keys, unitKeysOf(tokensOf(piece))...)
 		if !strings.ContainsAny(piece, " \t") && strings.Contains(piece, "-") {
@@ -557,6 +578,11 @@ func foldersName(ph []artistPhrase, remote string) bool {
 // self-titled song ("Bad Company - Bad Company") therefore needs its artist
 // said a second time.
 func nameWithoutTitle(cand string, title []string) [][]string {
+	return nameWithoutTitleBy(pieceSplit, cand, title)
+}
+
+// nameWithoutTitleBy is nameWithoutTitle with the pieces cut by split.
+func nameWithoutTitleBy(split *regexp.Regexp, cand string, title []string) [][]string {
 	name := leet(songName(cand))
 	if len(tokensOf(trackNo.ReplaceAllString(name, ""))) > 0 {
 		name = trackNo.ReplaceAllString(name, "")
@@ -564,7 +590,7 @@ func nameWithoutTitle(cand string, title []string) [][]string {
 	name = strings.ReplaceAll(name, "_", " ")
 	var flat []string
 	var cut []bool // a piece starts at this word
-	for _, piece := range pieceSplit.Split(name, -1) {
+	for _, piece := range split.Split(name, -1) {
 		for i, w := range tokensOf(piece) {
 			flat = append(flat, w)
 			cut = append(cut, i == 0)
@@ -656,6 +682,13 @@ func (p *prepared) namedBy(cand string) bool {
 	for _, piece := range nameWithoutTitle(cand, p.title) {
 		if anyKey(p.ph, unitKeysOf(piece)) {
 			return true
+		}
+	}
+	if strings.Contains(songName(cand), ",") {
+		for _, piece := range nameWithoutTitleBy(bandSplit, cand, p.title) {
+			if anyKey(p.ph, unitKeysOf(piece)) {
+				return true
+			}
 		}
 	}
 	return false
