@@ -394,11 +394,30 @@ func genericName(raw string) bool {
 	return true
 }
 
+// commaGenre are genre and shelf names, matched whole, that mark a comma list
+// as a shelf ("Stoner Rock, Doom", "Shoegaze, Grunge"). They count only as a
+// part of a comma list: alone they may be a band ("Doom", "Jungle") and stay
+// one, and a list that holds one only loses its joined key.
+var commaGenre = map[string]bool{}
+
+func init() {
+	for _, g := range []string{
+		// rock, punk and metal
+		"shoegaze", "grunge", "post grunge", "britpop", "madchester", "dream pop", "noise pop", "jangle pop", "power pop", "pop punk", "post punk", "postpunk", "new wave", "no wave", "coldwave", "darkwave", "dark wave", "goth", "gothic", "gothic rock", "deathrock", "emo", "screamo", "hardcore", "post hardcore", "posthardcore", "grindcore", "deathcore", "mathcore", "crust", "crust punk", "powerviolence", "oi", "math rock", "noise rock", "noise", "art rock", "alt rock", "space rock", "psych", "psych rock", "psychedelic", "psychedelic rock", "psychedelia", "krautrock", "surf", "surf rock", "rockabilly", "psychobilly", "southern rock", "stoner", "stoner rock", "stoner metal", "desert rock", "sludge", "sludge metal", "doom", "drone", "nu metal", "alt metal", "groove metal", "speed metal", "thrash", "gothic metal", "symphonic metal", "folk metal", "viking metal", "industrial", "industrial metal", "djent", "post metal", "slowcore", "sadcore", "twee", "yacht rock",
+		// electronic
+		"idm", "synthpop", "synth pop", "electropop", "electro", "ebm", "synthwave", "retrowave", "outrun", "vaporwave", "chillwave", "chillout", "chill out", "downtempo", "trip hop", "triphop", "breakbeat", "breaks", "jungle", "garage", "uk garage", "grime", "hardstyle", "eurodance", "nu disco", "deep house", "tech house", "acid house", "minimal", "glitch", "lofi", "lo fi", "chiptune", "psytrance", "goa", "hard trance", "new age",
+		// soul, jazz and the rest
+		"motown", "northern soul", "neo soul", "doo wop", "swing", "big band", "bebop", "hard bop", "cool jazz", "free jazz", "acid jazz", "smooth jazz", "fusion", "jazz fusion", "bossa nova", "samba", "salsa", "cumbia", "reggaeton", "dancehall", "dub", "roots", "afrobeat", "afrobeats", "highlife", "flamenco", "fado", "chanson", "schlager", "bluegrass", "americana", "honky tonk", "alt country", "singer songwriter", "easy listening", "lounge", "exotica",
+	} {
+		commaGenre[g] = true
+	}
+}
+
 // anyGenericPart is whether a comma list has a generic part on its own
 // ("Indie, Shoegaze"): such a list is a shelf, not one band's name.
 func anyGenericPart(raw string) bool {
 	for _, tok := range commaParts(raw) {
-		if genericPhrase(tok) {
+		if genericPhrase(tok) || commaGenre[strings.Join(tok, " ")] {
 			return true
 		}
 	}
