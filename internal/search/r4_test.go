@@ -94,3 +94,45 @@ func TestR4CommaRunSpansWholeGroup(t *testing.T) {
 		t.Error("CSN must not match CSNY file name")
 	}
 }
+
+func TestR4CommaShelves(t *testing.T) {
+	type c struct{ rel, own, cand string }
+	for _, x := range []c{
+		{"", `a\Hard Rock, Heavy Metal\AC-DC - Back in Black\01 Hells Bells.flac`, `b\Hard Rock, Heavy Metal\Whoever\Hells Bells.mp3`},
+		{"Hard Rock, Heavy Metal - AC-DC - Back in Black [FLAC]", `a\x\01 Hells Bells.flac`, `b\Hard Rock, Heavy Metal\Whoever\Hells Bells.mp3`},
+		{"", `a\Hard Rock, Heavy Metal\Back in Black\01 Hells Bells.flac`, `b\x\Hard Rock, Heavy Metal - Hells Bells.mp3`},
+		{"", `a\Rock, Hard Rock\Album\01 Song.flac`, `b\Rock, Hard Rock\Other\Song.mp3`},
+		{"", `a\Rock, Pop, Hard Rock\Album\01 Song.flac`, `b\Rock, Pop, Hard Rock\Other\Song.mp3`},
+		{"", `a\Indie, Shoegaze\Loveless\01 Only Shallow.flac`, `b\Indie, Shoegaze\Other\Only Shallow.mp3`},
+		{"", `a\Punk, Hardcore\Album\01 Song.flac`, `b\Punk, Hardcore\Other\Song.mp3`},
+		{"", `a\Electronic, IDM\Album\01 Song.flac`, `b\Electronic, IDM\Other\Song.mp3`},
+	} {
+		f := r4File(x.own)
+		art := ReleaseArtists(x.rel)
+		if x.rel == "" || len(phrasesOf(art)) == 0 {
+			art = artistsOf(f)
+		}
+		if SameSongBy(art, f, x.cand, 0) {
+			t.Errorf("shelf accepted: %q vs %q (artists %q)", x.own, x.cand, art)
+		}
+	}
+	for _, a := range []string{"Earth, Wind & Fire", "Crosby, Stills, Nash & Young", "Peter, Paul & Mary", "Tyler, the Creator"} {
+		if genericName(a) || anyGenericPart(a) {
+			t.Errorf("%q must stay an artist", a)
+		}
+	}
+}
+
+func TestR4CommaFileNameWholeGroup(t *testing.T) {
+	f := r4File(`a\x\03 Wooden Ships.flac`)
+	p := prepare([]string{"Crosby, Stills & Nash"}, f)
+	for _, cand := range []string{`b\Misc\Crosby, Stills, Nash & Young - Wooden Ships.mp3`, `b\Misc\Crosby, Stills, Nash & Young - Other.mp3`} {
+		if p.namedBy(cand) {
+			t.Errorf("CSN named by %q", cand)
+		}
+	}
+	p = prepare([]string{"Earth, Wind & Fire"}, r4File(`a\x\03 September.flac`))
+	if !p.namedBy(`b\Misc\Earth, Wind & Fire - September.mp3`) {
+		t.Error("EWF file name must name EWF")
+	}
+}

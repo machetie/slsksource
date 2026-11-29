@@ -365,6 +365,46 @@ func genericPhrase(tok []string) bool {
 	return true
 }
 
+// commaParts are the non-empty parts of a name cut at its commas, as words.
+func commaParts(raw string) [][]string {
+	var out [][]string
+	for _, part := range strings.Split(raw, ",") {
+		if tok := tokensOf(part); len(tok) > 0 {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+// genericName is genericPhrase for a name as written: also a comma list of
+// generic parts ("Hard Rock, Heavy Metal", "Rock, Pop") names no artist.
+func genericName(raw string) bool {
+	if genericPhrase(tokensOf(raw)) {
+		return true
+	}
+	parts := commaParts(raw)
+	if len(parts) < 2 {
+		return false
+	}
+	for _, tok := range parts {
+		if !genericPhrase(tok) {
+			return false
+		}
+	}
+	return true
+}
+
+// anyGenericPart is whether a comma list has a generic part on its own
+// ("Indie, Shoegaze"): such a list is a shelf, not one band's name.
+func anyGenericPart(raw string) bool {
+	for _, tok := range commaParts(raw) {
+		if genericPhrase(tok) {
+			return true
+		}
+	}
+	return false
+}
+
 var formatTail = regexp.MustCompile(`\s*[\[(]([^\])]*)[\])]\s*$`)
 
 // ReleaseArtists are the artists a release name names, as the library builds
@@ -399,7 +439,7 @@ func ReleaseArtists(release string) []string {
 	for _, p := range parts[:len(parts)-1] {
 		p = strings.TrimSpace(p)
 		key := strings.Join(tokensOf(p), " ")
-		if genericPhrase(tokensOf(p)) || seen[key] {
+		if genericName(p) || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -459,7 +499,7 @@ func phrasesOf(artists []string) []artistPhrase {
 	var out []artistPhrase
 	for _, a := range artists {
 		tok := tokensOf(leet(a))
-		if genericPhrase(tok) {
+		if genericName(a) {
 			continue
 		}
 		if k := keyOf(tok); k != "" {
@@ -526,6 +566,16 @@ func unitKeysOf(tok []string) []string {
 	return keys
 }
 
+// anyCommaShelf is whether a comma-holding piece of name has a generic part.
+func anyCommaShelf(name string) bool {
+	for _, piece := range bandSplit.Split(name, -1) {
+		if strings.Contains(piece, ",") && anyGenericPart(piece) {
+			return true
+		}
+	}
+	return false
+}
+
 // wholeKey is the key of the whole piece alone (no part of an "A & B" list), for
 // names that hold commas: "Crosby, Stills, Nash & Young" is that band, never
 // "Crosby, Stills & Nash".
@@ -543,7 +593,7 @@ func unitKeys(raw string) []string {
 	var keys []string
 	if strings.Contains(raw, ",") {
 		for _, piece := range bandSplit.Split(leet(raw), -1) {
-			if strings.Contains(piece, ",") {
+			if strings.Contains(piece, ",") && !anyGenericPart(piece) {
 				keys = append(keys, wholeKey(tokensOf(piece))...)
 			}
 		}
@@ -696,7 +746,7 @@ func (p *prepared) namedBy(cand string) bool {
 			return true
 		}
 	}
-	if strings.Contains(songName(cand), ",") {
+	if name := leet(songName(cand)); strings.Contains(name, ",") && !anyCommaShelf(name) {
 		for _, piece := range nameWithoutTitleBy(bandSplit, cand, p.title) {
 			if anyKey(p.ph, wholeKey(piece)) {
 				return true
@@ -729,7 +779,7 @@ func folderArtists(f library.File) []string {
 		part = strings.TrimSpace(yearEdges.ReplaceAllString(folderBracket.ReplaceAllString(part, ""), ""))
 		pieces := spacedSplit.Split(part, 2)
 		first := strings.TrimSpace(pieces[0])
-		if genericPhrase(tokensOf(first)) {
+		if genericName(first) {
 			continue
 		}
 		said = append(said, first)
