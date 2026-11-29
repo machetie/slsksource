@@ -307,7 +307,10 @@ func TestZLFinishedWhileSeeking(t *testing.T) {
 	clk.advance(10 * time.Second)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		os.Remove(filepath.Join(inc, "a", "Album", "01 Song.flac"))
+		// tdeliver writes the same bytes over the partial from offset 0. The
+		// partial is not removed first: a reader polling between a remove and
+		// the re-create saw no file at all and failed the source (flaky under
+		// -race). slskd's partial never vanishes mid-transfer like that.
 		tdeliver(inc, down, "a", zfile.Size, 20*time.Millisecond)
 	}()
 	r := httptest.NewRequest(http.MethodGet, "/play", nil)
