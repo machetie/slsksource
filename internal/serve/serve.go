@@ -1176,6 +1176,13 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		p, complete := s.finished(user, f)
 		if !complete {
 			p, _ = s.partial(src.User, src.File)
+			if p == "" {
+				// slskd may have moved the finished file between the two
+				// looks: the move is one rename, so with the partial gone
+				// the finished file is there. Every exit below (OpenLimit,
+				// Stall, FirstByte) then sees it.
+				p, complete = s.finished(user, f)
+			}
 		}
 		// When src's arriving file last changed, as seen by any request.
 		var grown time.Time
@@ -1278,6 +1285,9 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 				// failed: the request has run out of time, the source has not.
 				return errors.New(why)
 			}
+			if _, done := s.finished(user, f); done {
+				continue // the partial went because slskd moved the finished file
+			}
 			// The source counts as tried, like any other failure: it is not
 			// asked again in this pass, and the file cools when none is left.
 			s.next(ctx, user, f, src, why)
@@ -1290,6 +1300,9 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			silent = grown
 		}
 		if time.Since(silent) > s.stall() {
+			if _, done := s.finished(user, f); done {
+				continue // finished meanwhile: nothing stalled
+			}
 			s.next(ctx, user, f, src, "stalled")
 			return fmt.Errorf("no new bytes for %s", s.stall())
 		}
