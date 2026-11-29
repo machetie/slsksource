@@ -34,6 +34,15 @@ func TestR5CommaGenreShelves(t *testing.T) {
 			{s + " - Back in Black [FLAC]", `a\x\01 Hells Bells.flac`, `b\x\` + s + ` - Hells Bells.mp3`},
 			{"", `a\Stuff\` + s + `\Back in Black\01 Hells Bells.flac`, `b\` + s + `\Lionel Richie\Hells Bells.mp3`},
 			{"", `a\` + flat + `\Back in Black\01 Hells Bells.flac`, `b\` + s + `\Whoever\Hells Bells.mp3`},
+			// a band folder whose name is generic ("Gold", "The Soul") leaves
+			// the shelf above it as the artist
+			{"", `a\` + s + `\Gold\Album\01 Song.flac`, `b\` + s + `\Whoever\Song.mp3`},
+			{"", `a\` + s + `\The Soul\Album\01 Song.flac`, `b\` + s + `\Whoever\Song.mp3`},
+			{"", `a\` + s + `\The Rock\Album\01 Song.flac`, `b\` + s + `\Whoever\Song.mp3`},
+			// the shelf's words are no artist slot to move: the parent or the
+			// album folder is not read as the artist instead
+			{"", `a\Stuff\` + s + `\Back in Black\01 Hells Bells.flac`, `b\Stuff\Lionel Richie\Hells Bells.mp3`},
+			{"", `a\` + s + `\Back in Black\01 Hells Bells.flac`, `b\Back in Black\Hells Bells.mp3`},
 		} {
 			art := r5Artists(x.rel, x.own)
 			if SameSongBy(art, r4File(x.own), x.cand, 0) {
@@ -63,6 +72,16 @@ func TestR5CommaBandsStay(t *testing.T) {
 					t.Errorf("%q (artists %q) should match %q", a, art, cand)
 				}
 			}
+		}
+	}
+	// A title holding a comma ("Swing, Swing") leaves the comma band in the
+	// file name an artist.
+	for _, x := range []struct{ a, title string }{{"Earth, Wind & Fire", "Roots, Branches"}, {"Earth, Wind & Fire", "Swing, Swing"}, {"Crosby, Stills, Nash & Young", "Noise, Surf"}} {
+		f := r4File(`a\x\01 ` + x.title + `.flac`)
+		p := prepare([]string{x.a}, f)
+		cand := `b\Misc\` + x.a + ` - ` + x.title + `.mp3`
+		if !p.namedBy(cand) {
+			t.Errorf("%q not named by %q", x.a, cand)
 		}
 	}
 }
