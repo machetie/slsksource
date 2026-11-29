@@ -1320,6 +1320,12 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if now, _ := s.partial(src.User, src.File); now != "" {
 				continue
 			}
+			// The partial may have gone because slskd has just moved the
+			// finished file: partial first, then finished, as the move is
+			// one rename.
+			if _, done := s.finished(user, f); done {
+				continue
+			}
 			why = fmt.Sprintf("nothing arrived in %s", s.firstByte())
 		}
 		if why != "" {
