@@ -32,6 +32,12 @@ type Process struct {
 	CacheTTL     time.Duration
 	SearchBudget int
 	BudgetWindow time.Duration
+
+	// Alternate peers (SLSKSOURCE_ALT_START_AFTER a duration, _ALT_PARALLEL a
+	// count): 0 means the default (3 s, 2 at once); ALT_PARALLEL=1 asks one
+	// peer at a time.
+	AltStartAfter time.Duration
+	AltParallel   int
 }
 
 func LoadProcess() Process {
@@ -47,6 +53,9 @@ func LoadProcess() Process {
 		CacheTTL:     envDuration("SLSKSOURCE_CACHE_TTL", 5*time.Second, time.Hour),
 		SearchBudget: envInt("SLSKSOURCE_SEARCH_BUDGET", 1, 200),
 		BudgetWindow: envDuration("SLSKSOURCE_SEARCH_WINDOW", 10*time.Second, time.Hour),
+
+		AltStartAfter: envDuration("SLSKSOURCE_ALT_START_AFTER", 500*time.Millisecond, 30*time.Second),
+		AltParallel:   envInt("SLSKSOURCE_ALT_PARALLEL", 1, 5),
 	}
 }
 

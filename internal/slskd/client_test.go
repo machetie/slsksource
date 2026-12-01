@@ -217,3 +217,32 @@ func TestADownloadRefusedBecauseSlskdIsLoggedOutIsNotTheUsersFault(t *testing.T)
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestCancelStopsThenRemovesTheNewestTransfer(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.RequestURI())
+		mu.Unlock()
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"directories":[{"files":[{"id":"abc","filename":"a\\b.flac","state":"Requested"}]}]}`))
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "k")
+	if err := c.Cancel(context.Background(), "u v", `a\b.flac`); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"GET /api/v0/transfers/downloads/u%20v", "DELETE /api/v0/transfers/downloads/u%20v/abc", "DELETE /api/v0/transfers/downloads/u%20v/abc?remove=true"}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls %q, want %q", calls, want)
+	}
+	// A transfer slskd does not know is not an error.
+	calls = nil
+	if err := c.Cancel(context.Background(), "u v", `other.flac`); err != nil || len(calls) != 1 {
+		t.Fatalf("unknown transfer: err %v, calls %q", err, calls)
+	}
+}

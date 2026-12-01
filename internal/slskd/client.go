@@ -96,6 +96,7 @@ type searchState struct {
 
 // Transfer is one download as slskd reports it.
 type Transfer struct {
+	ID               string `json:"id"`
 	Filename         string `json:"filename"`
 	Size             int64  `json:"size"`
 	State            string `json:"state"`
@@ -345,6 +346,24 @@ func (c *Client) Transfer(ctx context.Context, user, filename string) (Transfer,
 		}
 	}
 	return found, ok, nil
+}
+
+// Cancel stops the newest download of filename from user and removes its
+// record, so that no request is left standing with the uploader. A transfer
+// slskd does not know is not an error.
+func (c *Client) Cancel(ctx context.Context, user, filename string) error {
+	tr, ok, err := c.Transfer(ctx, user, filename)
+	if err != nil || !ok || tr.ID == "" {
+		return err
+	}
+	path := "/transfers/downloads/" + url.PathEscape(user) + "/" + url.PathEscape(tr.ID)
+	if !tr.Done() {
+		// Without remove=true, slskd cancels a transfer that is under way.
+		if err := c.do(ctx, http.MethodDelete, path, nil, nil); err != nil {
+			return err
+		}
+	}
+	return c.do(ctx, http.MethodDelete, path+"?remove=true", nil, nil)
 }
 
 // LoggedIn reports whether slskd is connected and logged in to Soulseek.

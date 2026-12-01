@@ -53,6 +53,8 @@ seconds). Unset means the default.
 | `SLSKSOURCE_CACHE_TTL` | `2m` | How long a query's result is reused. |
 | `SLSKSOURCE_SEARCH_BUDGET` | `24` | Searches sent to slskd per window; the network bans heavy searchers. |
 | `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of the budget. |
+| `SLSKSOURCE_ALT_START_AFTER` | `3s` | When the source in use has sent nothing this long after slskd took the request, the next alternate peer is asked as well (0.5 s to 30 s; no effect at or above the 9 s first-byte wait). |
+| `SLSKSOURCE_ALT_PARALLEL` | `2` | Peers asked at once for one file (1 to 5); the first to deliver bytes wins and the others are cancelled. `1` asks one at a time. |
 
 Only searches that reach slskd count against the budget; answers from the cache are
 free. A search that slskd did not start (refused with 429 or 409, any other error

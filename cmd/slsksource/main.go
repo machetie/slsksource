@@ -102,6 +102,8 @@ func main() {
 		},
 		DownloadsDir:  func() string { s, _ := store.Get(); return s.DownloadsDir },
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
+		AltStartAfter: proc.AltStartAfter,
+		AltParallel:   altParallel(proc.AltParallel),
 	}
 
 	songs := &fallback{player: player, find: searcher.AlternatesOf}
@@ -338,3 +340,12 @@ type statusRecorder struct {
 }
 
 func (s *statusRecorder) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
+
+// altParallel is how many peers may be asked at once for one file: 2 unless
+// SLSKSOURCE_ALT_PARALLEL says otherwise (1: one at a time, as before).
+func altParallel(n int) int {
+	if n <= 0 {
+		return 2
+	}
+	return n
+}

@@ -60,6 +60,15 @@ type Server struct {
 	// with another enqueue request (0: 300 ms).
 	BusyWait time.Duration
 
+	// AltParallel is how many sources may be asked at once for one file: when
+	// the source in use has sent nothing AltStartAfter after slskd took the
+	// request, the next alternate is asked as well (up to AltParallel in all),
+	// and the first to deliver bytes wins; the others are cancelled. 0 or 1:
+	// one at a time, each alternate only after the one before failed.
+	AltParallel int
+	// AltStartAfter is that wait (0: 3 s). It has no effect at or above FirstByte.
+	AltStartAfter time.Duration
+
 	// ReviveEvery is the least time between two looks at slskd's records for
 	// one cooling file (0: 2 s).
 	ReviveEvery time.Duration
@@ -148,6 +157,25 @@ type play struct {
 	// revivedAt is when slskd's records were last read to see whether a
 	// cooling file is arriving after all (wall clock; see reviveEvery).
 	revivedAt time.Time
+
+	// sides are sources asked besides sources[idx] while it sent nothing
+	// (see Server.AltParallel); their users are in tried. sideBusy is set
+	// while one is being asked.
+	sides    []side
+	sideBusy bool
+}
+
+// side is an alternate asked in parallel: its index in sources, when it was
+// asked, and the size of its partial file then (-1: none).
+type side struct {
+	idx  int
+	at   time.Time
+	base int64
+}
+
+// canceller is what a Daemon may offer to stop a transfer; slskd's client does.
+type canceller interface {
+	Cancel(ctx context.Context, user, filename string) error
 }
 
 const (
@@ -229,6 +257,7 @@ func (p *play) choose(now time.Time) bool {
 // longer each time. The caller holds mu.
 func (s *Server) exhaust(p *play, why string) time.Duration {
 	p.failed, p.started, p.baseSize, p.looked = why, time.Time{}, noBase, nil
+	s.dropSides(p)
 	p.failures++
 	p.tried, p.why = nil, ""
 	d := coolDuration(p.failures, why)
@@ -265,6 +294,13 @@ func (s *Server) firstByte() time.Duration {
 		return s.FirstByte
 	}
 	return 9 * time.Second
+}
+
+func (s *Server) altStart() time.Duration {
+	if s.AltStartAfter > 0 {
+		return s.AltStartAfter
+	}
+	return 3 * time.Second
 }
 
 func (s *Server) stall() time.Duration {
@@ -523,6 +559,7 @@ func (s *Server) succeeded(user string, f library.File) {
 	defer s.mu.Unlock()
 	p := s.state(user, f)
 	p.failures, p.coolUntil, p.coolReason, p.tried, p.why = 0, time.Time{}, "", nil, ""
+	s.dropSides(p) // the source in use delivered: the others are not wanted
 }
 
 // growth notes the size of src's arriving file as a request sees it, and
@@ -850,6 +887,17 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			p.tried[from.User] = true
 			p.why, p.asking, p.unsure = why, false, false
 		}
+		if len(p.sides) > 0 {
+			// An alternate was asked while from sent nothing: it is the next
+			// source, already asked. Nobody is asked again, no search is run.
+			w := p.sides[0]
+			p.sides = p.sides[1:]
+			s.dropSides(p)
+			s.takeSide(p, w, now)
+			log.Printf("slsksource: %s from %s: %s; %s was asked meanwhile and is now the source", name, from.User, why, p.sources[p.idx].User)
+			s.mu.Unlock()
+			return true
+		}
 		if p.choose(now) {
 			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
@@ -944,6 +992,186 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 		s.mu.Unlock()
 		return false
 	}
+}
+
+// takeSide makes an alternate that was asked in parallel the source in use,
+// with its own base size and a fresh first-byte wait. The caller holds mu.
+func (s *Server) takeSide(p *play, w side, now time.Time) {
+	p.idx, p.started, p.askedAt, p.baseSize = w.idx, now, time.Now(), w.base
+	p.asking, p.unsure = false, false
+}
+
+// dropSides forgets the alternates asked in parallel and asks slskd to cancel
+// and remove their transfers, off the caller's path. The caller holds mu.
+func (s *Server) dropSides(p *play) {
+	if len(p.sides) == 0 {
+		return
+	}
+	var gone []Source
+	for _, sd := range p.sides {
+		gone = append(gone, p.sources[sd.idx])
+	}
+	p.sides = nil
+	s.cancelAsync(gone)
+}
+
+// cancelAsync cancels slskd's transfers for srcs, unless the file arrived
+// whole. It is best effort: slskd that cannot cancel leaves them to its queue.
+func (s *Server) cancelAsync(srcs []Source) {
+	c, ok := s.Daemon().(canceller)
+	if !ok || len(srcs) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, src := range srcs {
+			if _, done := s.Complete(src.File); done {
+				continue
+			}
+			if err := c.Cancel(ctx, src.User, src.File.Remote); err != nil {
+				log.Printf("slsksource: cancelling %s from %s: %v", path.Base(strings.ReplaceAll(src.File.Remote, "\\", "/")), src.User, err)
+			}
+		}
+	}()
+}
+
+// pickSide is the index of the next alternate to ask beside sources[idx]: one
+// not tried in this pass, preferring a user who has not failed lately; -1 when
+// there is none. The caller holds mu.
+func (p *play) pickSide(now time.Time) int {
+	n := len(p.sources)
+	for _, lately := range []bool{false, true} {
+		for k := 1; k < n; k++ {
+			i := (p.idx + k) % n
+			u := p.sources[i].User
+			if p.tried[u] || u == p.sources[p.idx].User {
+				continue
+			}
+			if t, bad := p.bad[u]; bad && now.Sub(t) < badFor && !lately {
+				continue
+			}
+			return i
+		}
+	}
+	return -1
+}
+
+// startSide asks the next alternate as well when the source in use, which
+// slskd took AltStartAfter ago, has sent nothing. It does nothing with
+// AltParallel of 1 or less. The alternate's user counts as tried, so it is
+// never asked twice in the pass; no rescue search is run for it.
+func (s *Server) startSide(ctx context.Context, user string, f library.File, primary Source) {
+	if s.AltParallel <= 1 || s.altStart() >= s.firstByte() {
+		return
+	}
+	s.mu.Lock()
+	p := s.state(user, f)
+	now := s.clock()
+	if p.sources[p.idx] != primary || p.asking || p.unsure || p.started.IsZero() || p.sideBusy || p.failed != "" ||
+		now.Before(p.coolUntil) || len(p.sides) >= s.AltParallel-1 || now.Sub(p.started) < s.altStart() {
+		s.mu.Unlock()
+		return
+	}
+	i := p.pickSide(now)
+	if i < 0 {
+		s.mu.Unlock()
+		return
+	}
+	src := p.sources[i]
+	if p.tried == nil {
+		p.tried = map[string]bool{}
+	}
+	p.tried[src.User] = true
+	p.sideBusy = true
+	s.mu.Unlock()
+
+	base := s.partialSize(src)
+	err := s.download(ctx, src)
+
+	s.mu.Lock()
+	p.sideBusy = false
+	now = s.clock()
+	still := p.sources[p.idx] == primary && p.failed == "" && !now.Before(p.coolUntil) && p.tried[src.User]
+	switch {
+	case err == nil && still:
+		p.sides = append(p.sides, side{idx: i, at: now, base: base})
+		s.mu.Unlock()
+		log.Printf("slsksource: %s from %s: nothing after %s; also asking %s", path.Base(f.Path), primary.User, s.altStart(), src.User)
+		return
+	case err == nil:
+		s.mu.Unlock() // the play moved on while this was asked
+		s.cancelAsync([]Source{src})
+		return
+	}
+	cut := ctx.Err() != nil || timedOut(err)
+	if errors.Is(err, slskd.ErrBusy) || errors.Is(err, slskd.ErrUnreachable) || errors.Is(err, slskd.ErrNotConnected) || cut {
+		delete(p.tried, src.User) // slskd's state, not the user's: nobody was asked
+	} else {
+		if p.bad == nil {
+			p.bad = map[string]time.Time{}
+		}
+		p.bad[src.User] = now
+	}
+	s.mu.Unlock()
+	if cut {
+		s.cancelAsync([]Source{src}) // slskd may have taken it
+	}
+}
+
+// sideArrived makes an alternate the source in use once its own partial file
+// has grown past what it was when asked; the source in use and the other
+// alternates are cancelled. It reports whether the play moved.
+func (s *Server) sideArrived(user string, f library.File, src Source) bool {
+	s.mu.Lock()
+	p := s.state(user, f)
+	if len(p.sides) == 0 || p.sources[p.idx] != src {
+		s.mu.Unlock()
+		return false
+	}
+	sides := append([]side{}, p.sides...)
+	srcs := append([]Source{}, p.sources...)
+	s.mu.Unlock()
+	win := -1
+	for _, sd := range sides {
+		if size := s.partialSize(srcs[sd.idx]); size > 0 && size > sd.base {
+			win = sd.idx
+			break
+		}
+	}
+	if win < 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p = s.state(user, f)
+	if p.sources[p.idx] != src {
+		return false
+	}
+	k := -1
+	for j, sd := range p.sides {
+		if sd.idx == win {
+			k = j
+		}
+	}
+	if k < 0 {
+		return false
+	}
+	now := s.clock()
+	w := p.sides[k]
+	p.sides = append(p.sides[:k:k], p.sides[k+1:]...)
+	s.dropSides(p) // the other alternates
+	if p.bad == nil {
+		p.bad = map[string]time.Time{}
+	}
+	if p.tried == nil {
+		p.tried = map[string]bool{}
+	}
+	p.bad[src.User], p.tried[src.User] = now, true
+	s.takeSide(p, w, now)
+	s.cancelAsync([]Source{src})
+	log.Printf("slsksource: %s: %s delivered first; %s is cancelled", path.Base(f.Path), p.sources[p.idx].User, src.User)
+	return true
 }
 
 // rescue runs the rescue search; a panic in it is an error like any other, so
@@ -1270,6 +1498,14 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			case <-time.After(s.poll()):
 			}
 			continue
+		}
+		if p == "" && s.AltParallel > 1 {
+			// Nothing of the source in use is on disk: an alternate asked
+			// meanwhile may have delivered, or is due to be asked.
+			if s.sideArrived(user, f, src) {
+				continue
+			}
+			s.startSide(ctx, user, f, src)
 		}
 		if pos == start && time.Since(begin) > s.openLimit() {
 			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
