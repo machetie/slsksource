@@ -46,6 +46,10 @@ type deadChecker interface {
 
 // budgeter is what serve.Server offers for the press's total time budget (see
 // serve/budget.go). A player without it is not bounded by one.
+type softChecker interface {
+	CoolingSoft(user string, f library.File) bool
+}
+
 type budgeter interface {
 	PressBudget() time.Duration
 	SearchTime(ctx context.Context, want time.Duration) (time.Duration, bool)
@@ -333,7 +337,9 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 	}
 	// One budget for the whole press: every copy and every search draws on it.
 	ctx := r.Context()
-	if b, ok := fb.player.(budgeter); ok {
+	if b, ok := fb.player.(budgeter); ok && fromStart(r) {
+		// Only a press from byte 0 has a budget; a read from the middle of
+		// the file waits as it always did.
 		ctx = serve.WithBudget(ctx, b.PressBudget())
 	}
 	r = r.WithContext(ctx)
@@ -380,9 +386,10 @@ func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf libr
 // OpenRefusal is Unavailable for the open route: the copy to start, and a route
 // error when opening is pointless. It is 410 "gone" only when every known
 // source of the file is dead (the cool-down answers only then) and a search
-// really found no other copy (an empty or all-dead answer). A search that
-// failed (busy, timed out, slskd unreachable) says little: that stays the old
-// 502, which Ether does not remember as a refusal. One log line per refusal.
+// really ran and found no other copy (an empty or all-dead answer). A search
+// that failed or was skipped (busy, timed out, slskd unreachable, no time left
+// in the budget, no title to search for), or a pass in which slskd refused a
+// request (HTTP 5xx), says little: that stays the old 502, which Ether does not remember as a refusal. One log line per refusal.
 func (fb *fallback) OpenRefusal(user string, f library.File) (string, library.File, error) {
 	cu, cf, reason, unavailable := fb.Unavailable(user, f)
 	if !unavailable {
@@ -392,6 +399,9 @@ func (fb *fallback) OpenRefusal(user string, f library.File) (string, library.Fi
 	fb.mu.Lock()
 	gone := e.noneT == subNone
 	fb.mu.Unlock()
+	if sc, ok := fb.player.(softChecker); ok && sc.CoolingSoft(cu, cf) {
+		gone = false // slskd's own trouble (a refused request) is no proof that the peers are dead
+	}
 	if !gone {
 		return cu, cf, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", f.Path, reason))
 	}

@@ -8,8 +8,8 @@ import (
 // One press (a request for a song, with the copies tried for it) has one total
 // budget, so that Ether's own limit for opening a stream is not overrun by
 // copy after copy. The budget is a deadline carried in the context (WithBudget);
-// it only bounds the wait for the first byte: a stream that has begun is never
-// cut by it. It runs on the wall clock, like the waits it bounds.
+// it only bounds the wait for the first byte: from the first byte sent (or
+// for a read that does not start at byte 0) it does not apply at all. It runs on the wall clock, like the waits it bounds.
 
 type budgetKey struct{}
 
@@ -35,7 +35,16 @@ func WithBudget(ctx context.Context, total time.Duration) context.Context {
 
 func budgetEnd(ctx context.Context) (time.Time, bool) {
 	t, ok := ctx.Value(budgetKey{}).(time.Time)
-	return t, ok
+	return t, ok && !t.IsZero()
+}
+
+// WithoutBudget returns ctx with no budget: once a press has sent bytes, or
+// when a request reads from the middle of the file, the budget no longer applies.
+func WithoutBudget(ctx context.Context) context.Context {
+	if _, ok := budgetEnd(ctx); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, budgetKey{}, time.Time{})
 }
 
 // BudgetLeft is the time left of the press's budget; ok is false without one.

@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"path"
 	"regexp"
 	"sort"
@@ -1064,7 +1065,21 @@ func (p *prepared) same(cand string, length int) bool {
 // The artist is read from f alone (see artistsOf); with none there are no
 // alternates.
 func (s *Searcher) Alternates(ctx context.Context, f library.File, skip func(user string) bool) ([]library.Copy, error) {
-	return s.alternates(ctx, artistsOf(f), f, skip)
+	got, err := s.alternates(ctx, artistsOf(f), f, skip)
+	if errors.Is(err, ErrNoQuery) {
+		return nil, nil
+	}
+	return got, err
+}
+
+// ErrNoQuery is the failure of AlternatesStrict when the file names nothing
+// to search for: no search ran, so "no other copy" is not known.
+var ErrNoQuery = errors.New("nothing to search for: no usable artist or title")
+
+// AlternatesStrict is AlternatesOf, except that a file with no artist or title
+// to search for is ErrNoQuery instead of an empty answer.
+func (s *Searcher) AlternatesStrict(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
+	return s.alternatesOf(ctx, release, f, skip)
 }
 
 // AlternatesOf is Alternates for a file of the release called release (the
@@ -1073,6 +1088,14 @@ func (s *Searcher) Alternates(ctx context.Context, f library.File, skip func(use
 // "Rock - Album") it is the one f's own path names; with none either there
 // are no alternates and no search is made.
 func (s *Searcher) AlternatesOf(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
+	got, err := s.alternatesOf(ctx, release, f, skip)
+	if errors.Is(err, ErrNoQuery) {
+		return nil, nil
+	}
+	return got, err
+}
+
+func (s *Searcher) alternatesOf(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
 	artists := ReleaseArtists(release)
 	if len(phrasesOf(artists)) == 0 {
 		// "Adele [FLAC]" names no artist next to an album, and a genre folder
@@ -1086,7 +1109,7 @@ func (s *Searcher) alternates(ctx context.Context, artists []string, f library.F
 	text := fileStem(f.Path)
 	prep := prepare(artists, f)
 	if text == "" || prep == nil {
-		return nil, nil
+		return nil, ErrNoQuery
 	}
 	res, ok := s.keptStem(text)
 	if !ok {

@@ -107,7 +107,7 @@ func main() {
 		Budget:        proc.PressBudget,
 	}
 
-	songs := &fallback{player: player, find: searcher.AlternatesOf}
+	songs := &fallback{player: player, find: searcher.AlternatesStrict}
 
 	var man sdk.Manifest
 	if err := json.Unmarshal(manifestJSON, &man); err != nil {

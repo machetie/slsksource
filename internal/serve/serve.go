@@ -125,6 +125,10 @@ type play struct {
 	// failed is why the last attempt ended with no source left; "" while an
 	// attempt is under way or none has failed.
 	failed string
+	// soft is set when a source in the pass failed for slskd's own trouble
+	// (it refused or could not take the request), not because the peer sent
+	// nothing; coolSoft is that, kept for the cool-down the pass ended in.
+	soft, coolSoft bool
 	// rescuedAt is when the rescue search for this file last ran;
 	// rescuing is open while it runs.
 	rescuedAt time.Time
@@ -203,6 +207,8 @@ const (
 	// endedPrefix opens the failure text of a transfer slskd ended; the
 	// transfer's state follows it.
 	endedPrefix = "slskd ended the transfer: "
+	// refusedPrefix opens the failure text of a request slskd would not take.
+	refusedPrefix = "slskd refused the transfer ("
 	// noBase is baseSize while the source in use has not been asked yet: no
 	// size of its partial file counts as growth.
 	noBase = int64(math.MaxInt64)
@@ -275,11 +281,15 @@ func (s *Server) exhaust(p *play, why string) time.Duration {
 	p.failed, p.started, p.baseSize, p.looked = why, time.Time{}, noBase, nil
 	s.dropSides(p)
 	p.failures++
+	tried := p.tried
 	p.tried, p.why = nil, ""
 	d := coolDuration(p.failures, why)
 	p.coolUntil, p.coolReason = s.clock().Add(d), why
+	p.coolSoft, p.soft = p.soft, false
 	for _, src := range p.sources {
-		s.markDead(src) // a pass that ended with no delivery: each source failed for this file
+		if tried[src.User] {
+			s.markDead(src) // asked in this pass, and nothing came
+		}
 	}
 	return d
 }
@@ -489,6 +499,15 @@ func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
 	return reason, true
 }
 
+// CoolingSoft is whether the cool-down of the file followed a failure that
+// was slskd's own trouble (a refused or failed request), not a peer sending
+// nothing: such a file is not "gone".
+func (s *Server) CoolingSoft(user string, f library.File) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state(user, f).coolSoft
+}
+
 // inProgress is a transfer slskd reports as under way with bytes moved. A
 // record alone proves little (it can be stuck, or an old one): callers look
 // for the byte count rising between two looks.
@@ -577,6 +596,7 @@ func (s *Server) note(user string, f library.File, from string, n int64) {
 
 // succeeded forgets the failures: bytes arrived.
 func (s *Server) succeeded(user string, f library.File) {
+	s.clearDeadFinished(user, f)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
@@ -691,6 +711,29 @@ func (s *Server) ask(ctx context.Context, user string, f library.File, src Sourc
 	err := s.download(ctx, src)
 	done = true
 	return err
+}
+
+// clearDeadFinished forgets the dead mark of every source whose finished copy
+// is there: a file that arrived whole, even before anyone saw it growing, is
+// not from a dead peer.
+func (s *Server) clearDeadFinished(user string, f library.File) {
+	s.mu.Lock()
+	sources := append([]Source{}, s.state(user, f).sources...)
+	s.mu.Unlock()
+	var done []Source
+	for _, src := range sources {
+		if _, ok := s.Complete(src.File); ok {
+			done = append(done, src)
+		}
+	}
+	if len(done) == 0 {
+		return
+	}
+	s.mu.Lock()
+	for _, src := range done {
+		s.clearDead(src)
+	}
+	s.mu.Unlock()
 }
 
 // finished is any source's finished download of the file.
@@ -861,7 +904,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			return err
 		}
 		s.mu.Unlock()
-		why := "slskd refused the transfer (" + err.Error() + ")"
+		why := refusedPrefix + err.Error() + ")"
 		if !s.next(ctx, user, f, src, why) {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -914,7 +957,14 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			p.bad[from.User] = now
 			p.tried[from.User] = true
-			s.markDead(from)
+			switch {
+			case ctx.Err() != nil:
+				// The listener left: that says nothing of from.
+			case strings.HasPrefix(why, refusedPrefix):
+				p.soft = true // slskd's trouble, not from's silence
+			default:
+				s.markDead(from)
+			}
 			p.why, p.asking, p.unsure = why, false, false
 		}
 		if len(p.sides) > 0 {
@@ -1216,8 +1266,7 @@ func (s *Server) sideArrived(user string, f library.File, src Source) bool {
 	if p.tried == nil {
 		p.tried = map[string]bool{}
 	}
-	p.bad[src.User], p.tried[src.User] = now, true
-	s.markDead(src)
+	p.bad[src.User], p.tried[src.User] = now, true // it lost a race: not dead
 	s.takeSide(p, w, now)
 	s.cancelAsync([]Source{src})
 	log.Printf("slsksource: %s: %s delivered first; %s is cancelled", path.Base(f.Path), p.sources[p.idx].User, src.User)
@@ -1339,10 +1388,23 @@ func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f 
 		w.Header().Set("Content-Type", m)
 	}
 	if p, ok := s.finished(user, f); ok {
+		s.clearDeadFinished(user, f)
 		http.ServeFile(w, r, p)
 		return true, nil
 	}
-	sctx, stop := context.WithTimeout(r.Context(), s.openLimitIn(r.Context()))
+	bctx := r.Context()
+	if h := r.Header.Get("Range"); h != "" && f.Size > 0 {
+		if st, _, kind := rangeFor(h, f.Size); kind == rangePartial && st > 0 {
+			bctx = WithoutBudget(bctx) // a read from the middle of the file is no press
+		}
+	}
+	if left, ok := BudgetLeft(bctx); ok && left < s.hopMargin() {
+		// An earlier copy of this press used the budget up: no first byte can
+		// be waited for any more, so no copy is started with a sliver of time.
+		log.Printf("slsksource: %s: no time left for another copy", path.Base(f.Path))
+		return false, errors.New("no time left in the press budget to start another copy")
+	}
+	sctx, stop := context.WithTimeout(r.Context(), s.openLimitIn(bctx))
 	err = s.Start(sctx, user, f)
 	stop()
 	if err != nil {
@@ -1432,6 +1494,12 @@ func listenerLeft(err error) bool {
 // left or nothing new arrives for Stall.
 func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, start, end int64, out func([]byte) error) error {
 	pos := start
+	if start > 0 {
+		// A read from the middle of the file is not a press: the budget bounds
+		// the first bytes of a press only.
+		ctx = WithoutBudget(ctx)
+	}
+	sent := false
 	counted := false // this attempt has been shown to deliver: the failures are forgotten
 	buf := make([]byte, 128<<10)
 	begin := time.Now()
@@ -1492,6 +1560,11 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 		if n > 0 {
 			if err := out(buf[:n]); err != nil {
 				return err
+			}
+			if !sent {
+				// The press has delivered: from now on no budget applies, and a
+				// source failing mid-file recovers as it always did.
+				sent, ctx = true, WithoutBudget(ctx)
 			}
 			pos += int64(n)
 			lastProgress = time.Now()

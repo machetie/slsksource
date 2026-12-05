@@ -13,6 +13,7 @@ import (
 
 	sdk "github.com/braedonsaunders/ether/sdk/go"
 	"github.com/machetie/slsksource/internal/library"
+	"github.com/machetie/slsksource/internal/search"
 )
 
 type fakePlayer struct {
@@ -715,6 +716,43 @@ func TestOpenIsNotGoneWhenOnlyTransient(t *testing.T) {
 func TestOpenStays502WhenTheSearchFailed(t *testing.T) {
 	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
 	fb := newFB(p, &finder{err: errors.New("slskd busy")})
+	do(fb, "", false)
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusBadGateway {
+		t.Fatalf("want 502, got %v", err)
+	}
+}
+
+// softPlayer says the cool-down followed a refusal by slskd itself.
+type softPlayer struct {
+	*fakePlayer
+	soft bool
+}
+
+func (s softPlayer) CoolingSoft(user string, f library.File) bool { return s.soft }
+
+// A pass that failed on slskd's own trouble (HTTP 5xx) is not proof of "gone".
+func TestOpenStays502WhenSlskdRefusedTheRequest(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := &fallback{player: softPlayer{p, true}, find: (&finder{}).find}
+	do(fb, "", false)
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusBadGateway {
+		t.Fatalf("want 502, got %v", err)
+	}
+	fb = &fallback{player: softPlayer{p, false}, find: (&finder{}).find}
+	do(fb, "", false)
+	if _, _, err := fb.OpenRefusal("alice", orig); !errors.As(err, &re) || re.Status != http.StatusGone {
+		t.Fatalf("want 410 when the peers are dead, got %v", err)
+	}
+}
+
+// A file with nothing to search for ran no search: not "no other copy".
+func TestOpenStays502WhenNothingCouldBeSearched(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{err: search.ErrNoQuery})
 	do(fb, "", false)
 	_, _, err := fb.OpenRefusal("alice", orig)
 	var re *sdk.RouteError

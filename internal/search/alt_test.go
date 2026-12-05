@@ -314,3 +314,14 @@ func TestAlternatesNoDaemonAndEmptyStem(t *testing.T) {
 		t.Errorf("empty: %v %v", got, err)
 	}
 }
+
+func TestAlternatesStrictSaysWhenNothingCouldBeSearched(t *testing.T) {
+	s := scriptedSearcher(t, &answering{})
+	f := library.File{Path: ""}
+	if _, err := s.AlternatesStrict(context.Background(), "Artist - Album [FLAC]", f, nil); !errors.Is(err, ErrNoQuery) {
+		t.Errorf("strict: %v", err)
+	}
+	if got, err := s.AlternatesOf(context.Background(), "Artist - Album [FLAC]", f, nil); got != nil || err != nil {
+		t.Errorf("lenient: %v %v", got, err)
+	}
+}

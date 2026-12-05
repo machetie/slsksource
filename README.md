@@ -84,7 +84,7 @@ seconds). Unset means the default.
 | `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of the budget. |
 | `SLSKSOURCE_ALT_START_AFTER` | `3s` | When the source in use has sent nothing this long after slskd took the request, the next alternate peer is asked as well (0.5 s to 30 s; no effect at or above the 9 s first-byte wait). |
 | `SLSKSOURCE_ALT_PARALLEL` | `2` | Peers asked at once for one file (1 to 5); the first to deliver bytes wins and the others are cancelled. `1` asks one at a time. |
-| `SLSKSOURCE_PRESS_BUDGET` | `20s` | Total time one press may spend waiting for the first byte across all copies, rescue searches and finds (5 s to 28 s; leaves Ether room inside its 30 s open limit). A stream that has begun is never cut by it. |
+| `SLSKSOURCE_PRESS_BUDGET` | `20s` | Total time one press may spend waiting for the first byte across all copies, rescue searches and finds (5 s to 28 s; leaves Ether room inside its 30 s open limit). The budget ends with the first bytes sent: a stream that has begun, and a read from the middle of the file, are not bound by it. |
 
 Only searches that reach slskd count against the budget; answers from the cache are
 free. A search that slskd did not start (refused with 429 or 409, any other error
