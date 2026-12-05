@@ -38,6 +38,11 @@ type Process struct {
 	// peer at a time.
 	AltStartAfter time.Duration
 	AltParallel   int
+
+	// PressBudget (SLSKSOURCE_PRESS_BUDGET, 5s to 28s) is the total time one
+	// press may wait for its first byte across all the copies it tries; 0 means
+	// the default (20 s, leaving Ether 10 s of its 30 s to open a stream).
+	PressBudget time.Duration
 }
 
 func LoadProcess() Process {
@@ -56,6 +61,8 @@ func LoadProcess() Process {
 
 		AltStartAfter: envDuration("SLSKSOURCE_ALT_START_AFTER", 500*time.Millisecond, 30*time.Second),
 		AltParallel:   envInt("SLSKSOURCE_ALT_PARALLEL", 1, 5),
+
+		PressBudget: envDuration("SLSKSOURCE_PRESS_BUDGET", 5*time.Second, 28*time.Second),
 	}
 }
 

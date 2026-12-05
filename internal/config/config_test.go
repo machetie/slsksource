@@ -72,6 +72,7 @@ func TestEachSearchSettingHasBounds(t *testing.T) {
 		{"SLSKSOURCE_CACHE_TTL", "5", "1h", func(p Process) float64 { return sec(p.CacheTTL) }, 5, 3600},
 		{"SLSKSOURCE_SEARCH_BUDGET", "1", "200", func(p Process) float64 { return float64(p.SearchBudget) }, 1, 200},
 		{"SLSKSOURCE_SEARCH_WINDOW", "10", "1h", func(p Process) float64 { return sec(p.BudgetWindow) }, 10, 3600},
+		{"SLSKSOURCE_PRESS_BUDGET", "5", "28", func(p Process) float64 { return sec(p.PressBudget) }, 5, 28},
 	} {
 		logged(t)
 		t.Setenv(k.env, k.low)

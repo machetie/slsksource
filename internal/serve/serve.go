@@ -56,6 +56,9 @@ type Server struct {
 	// OpenLimit is how long one request waits for its first byte from all the
 	// sources together (0: 25 s; Ether gives an open about 30 s).
 	OpenLimit time.Duration
+	// Budget is the total time one press (the copies of a song tried one after
+	// the other) may wait for its first byte (0: 20 s). See budget.go.
+	Budget time.Duration
 	// BusyWait is the pause between tries when slskd answers that it is busy
 	// with another enqueue request (0: 300 ms).
 	BusyWait time.Duration
@@ -925,7 +928,20 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			s.mu.Unlock()
 			return true
 		}
+		was := p.idx
 		if p.choose(now, s.deadNow(now)) {
+			if left, ok := BudgetLeft(ctx); ok && left < s.HopNeeds() {
+				// The next copy would not get its first-byte wait: the press ends
+				// here. The failure stands (from is marked); the next request starts
+				// with the next source.
+				p.idx = was
+				if p.rescuing == nil {
+					p.started = time.Time{}
+				}
+				log.Printf("slsksource: %s from %s: %s; no time left for another copy", name, from.User, why)
+				s.mu.Unlock()
+				return false
+			}
 			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 			s.mu.Unlock()
@@ -949,7 +965,11 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			continue // the checks above settle what happened meanwhile
 		}
-		if s.Rescue != nil && now.Sub(p.rescuedAt) >= rescueEvery {
+		rescueFor, fits := s.SearchTime(ctx, s.rescueWait())
+		if !fits && s.Rescue != nil && now.Sub(p.rescuedAt) >= rescueEvery {
+			log.Printf("slsksource: %s: no time left for another copy; no rescue search", name)
+		}
+		if s.Rescue != nil && fits && now.Sub(p.rescuedAt) >= rescueEvery {
 			ch := make(chan struct{})
 			p.rescuing, p.rescuedAt = ch, now
 			known := map[string]bool{}
@@ -958,7 +978,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			s.mu.Unlock()
 			sizeBefore := s.partialSize(from)
-			rctx, cancel := context.WithTimeout(ctx, s.rescueWait())
+			rctx, cancel := context.WithTimeout(ctx, rescueFor)
 			found, err := s.rescue(rctx, f)
 			cancel()
 			// A user judged too slow may have begun to deliver meanwhile.
@@ -1322,7 +1342,7 @@ func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f 
 		http.ServeFile(w, r, p)
 		return true, nil
 	}
-	sctx, stop := context.WithTimeout(r.Context(), s.openLimit())
+	sctx, stop := context.WithTimeout(r.Context(), s.openLimitIn(r.Context()))
 	err = s.Start(sctx, user, f)
 	stop()
 	if err != nil {
@@ -1415,6 +1435,11 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 	counted := false // this attempt has been shown to deliver: the failures are forgotten
 	buf := make([]byte, 128<<10)
 	begin := time.Now()
+	// The first byte is waited for until OpenLimit, or the press's budget if that ends first.
+	limitAt := begin.Add(s.openLimit())
+	if end, ok := budgetEnd(ctx); ok && end.Before(limitAt) {
+		limitAt = end
+	}
 	lastProgress := begin
 	lastCheck := time.Time{}
 	// The bytes slskd last reported for sawFrom's transfer, as this reader saw
@@ -1482,7 +1507,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			// slskd has not answered for this source yet: its records are an
 			// earlier attempt's, and nothing can have arrived. Wait for it,
 			// within the time an open may take.
-			if pos == start && time.Since(begin) > s.openLimit() {
+			if pos == start && time.Now().After(limitAt) {
 				return fmt.Errorf("slskd did not answer in %s", s.openLimit())
 			}
 			select {
@@ -1499,7 +1524,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if err := s.Start(ctx, user, f); err != nil {
 				return err
 			}
-			if pos == start && time.Since(begin) > s.openLimit() {
+			if pos == start && time.Now().After(limitAt) {
 				return fmt.Errorf("no download could be started in %s", s.openLimit())
 			}
 			select { // never spin, whatever moves the play meanwhile
@@ -1519,7 +1544,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 					return err
 				}
 			}
-			if time.Since(begin) > s.openLimit() && time.Since(lastProgress) > s.openLimit() {
+			if time.Now().After(limitAt) && time.Since(lastProgress) > s.openLimit() {
 				return fmt.Errorf("slskd has not confirmed the download in %s", s.openLimit())
 			}
 			select {
@@ -1537,7 +1562,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			}
 			s.startSide(ctx, user, f, src)
 		}
-		if pos == start && time.Since(begin) > s.openLimit() {
+		if pos == start && time.Now().After(limitAt) {
 			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
 			if size := s.partialSize(src); size > 0 && time.Since(s.growth(user, f, src, size)) < s.stall() {
 				// The user has delivered, and not long ago: this request
@@ -1546,7 +1571,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 				// for a request that is playing. Nobody is blamed here.
 				return fmt.Errorf("bytes %d on have not arrived in %s", pos, s.openLimit())
 			}
-			if s.clock().Sub(s.startedAt(user, f)) < s.firstByte() {
+			if s.clock().Sub(s.startedAt(user, f)) < s.firstByteIn(ctx, s.startedAt(user, f)) {
 				// This source was asked only a moment ago, after others
 				// failed: the request has run out of time, the source has not.
 				return errors.New(why)
@@ -1593,7 +1618,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 				}
 			}
 		}
-		if why == "" && p == "" && s.clock().Sub(s.startedAt(user, f)) > s.firstByte() {
+		if fbWait := s.firstByteIn(ctx, s.startedAt(user, f)); why == "" && p == "" && s.clock().Sub(s.startedAt(user, f)) > fbWait {
 			// Look again: slskd's answer above may have taken a while, and
 			// the first byte may have landed meanwhile.
 			if now, _ := s.partial(src.User, src.File); now != "" {
@@ -1605,7 +1630,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if _, done := s.finished(user, f); done {
 				continue
 			}
-			why = fmt.Sprintf("nothing arrived in %s", s.firstByte())
+			why = fmt.Sprintf("nothing arrived in %s", fbWait.Round(time.Millisecond))
 		}
 		if why != "" {
 			if !s.next(ctx, user, f, src, why) {

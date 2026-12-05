@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/machetie/slsksource/internal/library"
+	"github.com/machetie/slsksource/internal/serve"
 )
 
 // A song must play. When the file Ether asked for cannot be had (its
@@ -39,6 +40,13 @@ type songPlayer interface {
 // copy of a file is remembered as sending nothing.
 type deadChecker interface {
 	Dead(user string, f library.File) bool
+}
+
+// budgeter is what serve.Server offers for the press's total time budget (see
+// serve/budget.go). A player without it is not bounded by one.
+type budgeter interface {
+	PressBudget() time.Duration
+	SearchTime(ctx context.Context, want time.Duration) (time.Duration, bool)
 }
 
 type fallback struct {
@@ -166,7 +174,16 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 	}
 	// The search is not the listener's to cut short: what it finds serves
 	// the next request too.
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subFind)
+	findFor := subFind
+	if b, ok := fb.player.(budgeter); ok {
+		d, fits := b.SearchTime(ctx, subFind)
+		if !fits {
+			log.Printf("slsksource: %s: no time left for another copy; no search", path.Base(f.Path))
+			return "", library.File{}, false
+		}
+		findFor = d
+	}
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), findFor)
 	copies, err := fb.find(fctx, release, f, func(u string) bool { return skip[u] })
 	cancel()
 	fb.mu.Lock()
@@ -312,6 +329,12 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 		http.Error(w, "the song has just moved to another copy; start it again from the first byte", http.StatusBadGateway)
 		return
 	}
+	// One budget for the whole press: every copy and every search draws on it.
+	ctx := r.Context()
+	if b, ok := fb.player.(budgeter); ok {
+		ctx = serve.WithBudget(ctx, b.PressBudget())
+	}
+	r = r.WithContext(ctx)
 	for n := 0; ; n++ {
 		answered, err := fb.player.Attempt(&sentWriter{ResponseWriter: w, fb: fb, e: fb.entry(user, f)}, r, cu, cf)
 		if answered {
@@ -324,7 +347,7 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		nu, nf, ok := fb.next(r.Context(), user, release, f, cu, cf)
+		nu, nf, ok := fb.next(ctx, user, release, f, cu, cf)
 		if !ok {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return

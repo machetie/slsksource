@@ -104,6 +104,7 @@ func main() {
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
 		AltStartAfter: proc.AltStartAfter,
 		AltParallel:   altParallel(proc.AltParallel),
+		Budget:        proc.PressBudget,
 	}
 
 	songs := &fallback{player: player, find: searcher.AlternatesOf}
