@@ -77,7 +77,8 @@ type Server struct {
 	now func() time.Time
 
 	mu        sync.Mutex
-	plays     map[string]*play // the file as first asked for -> where it is coming from
+	plays     map[string]*play      // the file as first asked for -> where it is coming from
+	dead      map[deadKey]time.Time // peer+file -> when it last sent nothing (see dead.go)
 	lastPrune time.Time
 }
 
@@ -230,27 +231,39 @@ func coolDuration(failures int, why string) time.Duration {
 // preferring a user who has not failed lately (from idx on, then from the
 // start) and otherwise the first one in order. It reports false when every
 // source has been tried.
-func (p *play) choose(now time.Time) bool {
+//
+// dead says whether a source is remembered as sending nothing for this very
+// file (nil: none is): those are asked last, and only when nobody else is left,
+// so that a pass over only dead sources still ends and cools down.
+func (p *play) choose(now time.Time, dead func(Source) bool) bool {
 	untried := func(i int) bool { return !p.tried[p.sources[i].User] }
 	good := func(i int) bool {
 		t, bad := p.bad[p.sources[i].User]
 		return !bad || now.Sub(t) >= badFor
 	}
 	n := len(p.sources)
-	for k := 0; k < n; k++ {
-		i := (p.idx + k) % n
-		if untried(i) && good(i) {
-			p.idx = i
-			return true
+	for _, strict := range []bool{true, false} {
+		alive := func(i int) bool { return !strict || dead == nil || !dead(p.sources[i]) }
+		for k := 0; k < n; k++ {
+			i := (p.idx + k) % n
+			if untried(i) && good(i) && alive(i) {
+				p.idx = i
+				return true
+			}
 		}
-	}
-	for i := 0; i < n; i++ {
-		if untried(i) {
-			p.idx = i
-			return true
+		for i := 0; i < n; i++ {
+			if untried(i) && alive(i) {
+				p.idx = i
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// deadNow is the dead test for choose and pickSide at now. The caller holds mu.
+func (s *Server) deadNow(now time.Time) func(Source) bool {
+	return func(src Source) bool { return s.isDead(src, now) }
 }
 
 // exhaust ends a pass in which no source delivered: the file cools down for
@@ -262,6 +275,9 @@ func (s *Server) exhaust(p *play, why string) time.Duration {
 	p.tried, p.why = nil, ""
 	d := coolDuration(p.failures, why)
 	p.coolUntil, p.coolReason = s.clock().Add(d), why
+	for _, src := range p.sources {
+		s.markDead(src) // a pass that ended with no delivery: each source failed for this file
+	}
 	return d
 }
 
@@ -456,7 +472,9 @@ func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
 	}
 	s.mu.Lock()
 	p := s.state(user, f)
-	if !s.clock().Before(p.coolUntil) {
+	if !s.clock().Before(p.coolUntil) || !s.allDead(p, s.clock()) {
+		// Not cooling, or some source has not failed for this file: it is
+		// asked, whatever the others did.
 		s.mu.Unlock()
 		return "", false
 	}
@@ -532,6 +550,7 @@ func (s *Server) revive(ctx context.Context, user string, f library.File) bool {
 				}
 			}
 			p.coolUntil, p.coolReason, p.failed = time.Time{}, "", ""
+			s.clearDead(src)
 			p.started, p.baseSize, p.tried, p.why, p.asking, p.unsure = s.clock(), size, nil, "", false, false
 			log.Printf("slsksource: %s from %s is arriving after all (%d bytes); cool-down ended", path.Base(f.Path), src.User, tr.BytesTransferred)
 			s.mu.Unlock()
@@ -559,7 +578,8 @@ func (s *Server) succeeded(user string, f library.File) {
 	defer s.mu.Unlock()
 	p := s.state(user, f)
 	p.failures, p.coolUntil, p.coolReason, p.tried, p.why = 0, time.Time{}, "", nil, ""
-	s.dropSides(p) // the source in use delivered: the others are not wanted
+	s.clearDead(p.sources[p.idx]) // its bytes arrived: it is not dead for this file
+	s.dropSides(p)                // the source in use delivered: the others are not wanted
 }
 
 // growth notes the size of src's arriving file as a request sees it, and
@@ -701,6 +721,12 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 		s.mu.Lock()
 		p := s.state(user, f)
 		now := s.clock()
+		if now.Before(p.coolUntil) && !s.allDead(p, now) {
+			// Some source has not failed for this file (a copy found since, or one
+			// whose mark expired or was cleared): the cool-down does not apply to it.
+			// The pass starts over; failures keeps counting.
+			p.coolUntil, p.coolReason, p.failed = time.Time{}, "", ""
+		}
 		if now.Before(p.coolUntil) {
 			reason := p.coolReason
 			s.mu.Unlock()
@@ -761,7 +787,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 				continue
 			}
 		}
-		if !p.choose(now) { // every source failed in this pass already
+		if !p.choose(now, s.deadNow(now)) { // every source failed in this pass already
 			if ch := p.rescuing; ch != nil {
 				// Another request is searching for more users: the pass is
 				// not over until it has answered.
@@ -885,6 +911,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			p.bad[from.User] = now
 			p.tried[from.User] = true
+			s.markDead(from)
 			p.why, p.asking, p.unsure = why, false, false
 		}
 		if len(p.sides) > 0 {
@@ -898,7 +925,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			s.mu.Unlock()
 			return true
 		}
-		if p.choose(now) {
+		if p.choose(now, s.deadNow(now)) {
 			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 			s.mu.Unlock()
@@ -945,6 +972,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 				// on, and the marks against it are withdrawn (it did not fail).
 				delete(p.tried, from.User)
 				delete(p.bad, from.User)
+				s.clearDead(from)
 				p.why = ""
 				log.Printf("slsksource: %s from %s: arriving after all", name, from.User)
 			}
@@ -980,7 +1008,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			default:
 				log.Printf("slsksource: %s: rescue search found %d other users with it", name, len(added))
 			}
-			if len(added) > 0 && p.choose(s.clock()) {
+			if len(added) > 0 && p.choose(s.clock(), s.deadNow(s.clock())) {
 				p.started, p.baseSize = time.Time{}, noBase
 				log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 				s.mu.Unlock()
@@ -1039,13 +1067,13 @@ func (s *Server) cancelAsync(srcs []Source) {
 // pickSide is the index of the next alternate to ask beside sources[idx]: one
 // not tried in this pass, preferring a user who has not failed lately; -1 when
 // there is none. The caller holds mu.
-func (p *play) pickSide(now time.Time) int {
+func (p *play) pickSide(now time.Time, dead func(Source) bool) int {
 	n := len(p.sources)
 	for _, lately := range []bool{false, true} {
 		for k := 1; k < n; k++ {
 			i := (p.idx + k) % n
 			u := p.sources[i].User
-			if p.tried[u] || u == p.sources[p.idx].User {
+			if p.tried[u] || u == p.sources[p.idx].User || dead != nil && dead(p.sources[i]) {
 				continue
 			}
 			if t, bad := p.bad[u]; bad && now.Sub(t) < badFor && !lately {
@@ -1073,7 +1101,7 @@ func (s *Server) startSide(ctx context.Context, user string, f library.File, pri
 		s.mu.Unlock()
 		return
 	}
-	i := p.pickSide(now)
+	i := p.pickSide(now, s.deadNow(now))
 	if i < 0 {
 		s.mu.Unlock()
 		return
@@ -1112,6 +1140,7 @@ func (s *Server) startSide(ctx context.Context, user string, f library.File, pri
 			p.bad = map[string]time.Time{}
 		}
 		p.bad[src.User] = now
+		s.markDead(src)
 	}
 	s.mu.Unlock()
 	if cut {
@@ -1168,6 +1197,7 @@ func (s *Server) sideArrived(user string, f library.File, src Source) bool {
 		p.tried = map[string]bool{}
 	}
 	p.bad[src.User], p.tried[src.User] = now, true
+	s.markDead(src)
 	s.takeSide(p, w, now)
 	s.cancelAsync([]Source{src})
 	log.Printf("slsksource: %s: %s delivered first; %s is cancelled", path.Base(f.Path), p.sources[p.idx].User, src.User)

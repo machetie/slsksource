@@ -35,6 +35,12 @@ type songPlayer interface {
 	Users(user string, f library.File) []string
 }
 
+// deadChecker is what serve.Server offers beyond songPlayer: whether a user's
+// copy of a file is remembered as sending nothing.
+type deadChecker interface {
+	Dead(user string, f library.File) bool
+}
+
 type fallback struct {
 	player songPlayer
 	// find lists other copies of the song in f, a file of the release named
@@ -177,7 +183,21 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 		log.Printf("slsksource: %s: no other copy of the song was found", path.Base(f.Path))
 		return "", library.File{}, false
 	}
-	c := copies[0]
+	// A copy remembered as sending nothing for that very file is not chosen;
+	// the same peer's other files are not affected.
+	var live []library.Copy
+	for _, c := range copies {
+		if dc, ok := fb.player.(deadChecker); ok && dc.Dead(c.User, c.File) {
+			continue
+		}
+		live = append(live, c)
+	}
+	if len(live) == 0 {
+		e.none, e.noneT = fb.clock(), subNone
+		log.Printf("slsksource: %s: every other copy of the song is known to send nothing", path.Base(f.Path))
+		return "", library.File{}, false
+	}
+	c := live[0]
 	e.user, e.file = c.User, c.File
 	e.switched, e.replaced = fb.clock(), e.sent
 	e.none = time.Time{} // an earlier "none" says nothing of the copies after this one
