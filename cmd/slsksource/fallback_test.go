@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/braedonsaunders/ether/sdk/go"
 	"github.com/machetie/slsksource/internal/library"
 )
 
@@ -671,5 +672,53 @@ func TestFallbackTellsTheSearchTheRelease(t *testing.T) {
 	defer fd.mu.Unlock()
 	if fd.release != testRelease {
 		t.Errorf("release %q", fd.release)
+	}
+}
+
+func TestOpenAnswers410WhenEveryPeerIsDead(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{})
+	do(fb, "", false) // the play looks for another copy and learns there is none
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusGone || re.Code != "gone" {
+		t.Fatalf("want a 410 gone route error, got %v", err)
+	}
+}
+
+func TestOpenAnswers200WhenAnAlternateIsAlive(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	// Cooling but nothing is known yet: a rescue or fallback search could still help.
+	if _, _, err := fb.OpenRefusal("alice", orig); err != nil {
+		t.Fatalf("a file that may still be rescued is not gone: %v", err)
+	}
+	do(fb, "", false) // moves to bob
+	u, _, err := fb.OpenRefusal("alice", orig)
+	if err != nil || u != "bob" {
+		t.Fatalf("alternate alive: %s %v", u, err)
+	}
+}
+
+// Slskd's transient states are not a cool-down: they stay what they were.
+func TestOpenIsNotGoneWhenOnlyTransient(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, transient: map[string]bool{"alice": true}}
+	fb := newFB(p, &finder{})
+	do(fb, "", false)
+	if _, _, err := fb.OpenRefusal("alice", orig); err != nil {
+		t.Fatalf("a transient failure must not be 410: %v", err)
+	}
+}
+
+// A search that failed is believed only briefly and says nothing about the
+// file: open stays 502, never a refusal Ether would remember.
+func TestOpenStays502WhenTheSearchFailed(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{err: errors.New("slskd busy")})
+	do(fb, "", false)
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusBadGateway {
+		t.Fatalf("want 502, got %v", err)
 	}
 }

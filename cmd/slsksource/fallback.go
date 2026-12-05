@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"path"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	sdk "github.com/braedonsaunders/ether/sdk/go"
 	"github.com/machetie/slsksource/internal/library"
 	"github.com/machetie/slsksource/internal/serve"
 )
@@ -373,4 +375,26 @@ func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf libr
 		return cu, cf, reason, true
 	}
 	return cu, cf, "", false // the play will look for another copy
+}
+
+// OpenRefusal is Unavailable for the open route: the copy to start, and a route
+// error when opening is pointless. It is 410 "gone" only when every known
+// source of the file is dead (the cool-down answers only then) and a search
+// really found no other copy (an empty or all-dead answer). A search that
+// failed (busy, timed out, slskd unreachable) says little: that stays the old
+// 502, which Ether does not remember as a refusal. One log line per refusal.
+func (fb *fallback) OpenRefusal(user string, f library.File) (string, library.File, error) {
+	cu, cf, reason, unavailable := fb.Unavailable(user, f)
+	if !unavailable {
+		return cu, cf, nil
+	}
+	e := fb.entry(user, f)
+	fb.mu.Lock()
+	gone := e.noneT == subNone
+	fb.mu.Unlock()
+	if !gone {
+		return cu, cf, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", f.Path, reason))
+	}
+	log.Printf("slsksource: open %s: gone (%s); every source of the file is dead and no other copy is known", path.Base(f.Path), reason)
+	return cu, cf, sdk.NewRouteError(http.StatusGone, "gone", fmt.Sprintf("%s is not available: %s", f.Path, reason))
 }

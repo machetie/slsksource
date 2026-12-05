@@ -220,10 +220,11 @@ func main() {
 					return sdk.OpenStreamResponse{}, fmt.Errorf("release %s has no such file", req.StreamID)
 				}
 				// A file whose uploaders all failed lately is not asked for again:
-				// say so now, so Ether can pick another source.
-				user, file, reason, unavailable := songs.Unavailable(r.User, r.Files[idx])
-				if unavailable {
-					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", r.Files[idx].Path, reason))
+				// say so now (410 gone: Ether takes that as a refusal and asks
+				// another source in the same press).
+				user, file, gone := songs.OpenRefusal(r.User, r.Files[idx])
+				if gone != nil {
+					return sdk.OpenStreamResponse{}, gone
 				}
 				// The download starts now, in its own time: Ether wants the URL
 				// within 3 s and reads the bytes as they arrive.
