@@ -209,5 +209,7 @@ License: GPL-3.0-only.
 SlskSource remembers, for 10 minutes, each peer that took a download of a file and sent nothing (per peer and per
 file: the same peer's other files are still asked). When every known source of a file is dead and no other copy is
 known, `/ether/open` answers HTTP 410 `gone` (one log line: `open <file>: gone (<reason>)`); Ether treats 404/410
-from open as a refusal and asks another source in the same press. A search that merely failed (busy, timed out),
-slskd's transient states and the `/play` route stay 502.
+from open as a refusal and asks another source in the same press. A search that merely failed, was skipped (no time
+left, nothing to search for) or was busy, a pass in which slskd refused a request (HTTP 5xx), slskd's transient states
+and the `/play` route stay 502. A peer that only lost a race to a parallel alternate, a download we cancelled, or a
+request the listener cut short is not marked dead.

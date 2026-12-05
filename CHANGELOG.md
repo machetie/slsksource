@@ -8,7 +8,9 @@ Everything in between is grouped by day.
 
 - A peer that took a download and sent nothing is remembered per peer and file for 10 minutes; the cool-down answers
   only when every source of the file is dead, so an untried alternate is never blocked by it.
-- One total budget per press (`SLSKSOURCE_PRESS_BUDGET`, 20 s): copies, rescue searches and finds draw on it.
+- One total budget per press (`SLSKSOURCE_PRESS_BUDGET`, 20 s): copies, rescue searches and finds draw on it, until the first byte is sent; after that, and for reads from the middle of the file, it no longer
+  applies and a failing source recovers as before. With the budget spent a copy is skipped ("no time left for
+  another copy"), not started with a sliver of time.
 - `/ether/open` answers 410 `gone` when every source is dead and a search found no other copy (Ether then asks
   another source in the same press); `/play` and transient states stay 502.
 
