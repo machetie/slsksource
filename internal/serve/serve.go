@@ -281,15 +281,12 @@ func (s *Server) exhaust(p *play, why string) time.Duration {
 	p.failed, p.started, p.baseSize, p.looked = why, time.Time{}, noBase, nil
 	s.dropSides(p)
 	p.failures++
-	tried := p.tried
 	p.tried, p.why = nil, ""
 	d := coolDuration(p.failures, why)
 	p.coolUntil, p.coolReason = s.clock().Add(d), why
 	p.coolSoft, p.soft = p.soft, false
 	for _, src := range p.sources {
-		if tried[src.User] {
-			s.markDead(src) // asked in this pass, and nothing came
-		}
+		s.markDead(src) // a pass that ended with no delivery: each source failed for this file
 	}
 	return d
 }
