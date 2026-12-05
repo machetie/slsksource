@@ -23,7 +23,7 @@ manifest URL over HTTPS.
    three Soulseek searches side by side (the query as typed or as plain words, a
    wider one without edition words, one without bracketed text and "feat." credits)
    and answers with the folders that hold audio files, named "Artist - Album [FORMAT]".
-   Ether waits about 3 s, so the answer is whatever has arrived after 2.5 s; the
+   The answer is whatever has arrived after 2.5 s (a design choice); the
    search goes on in the background and the same query asked again (within 2
    minutes) is answered from the same growing result, never by a second search.
    When the query names a track, a large or loose folder is cut down to the files
@@ -114,11 +114,13 @@ A remote plugin is a service that runs on its own; Ether does not start it.
    is logged in to Soulseek and that both folders can be read.
 4. After a deploy that changes the manifest version, press "Check for update".
 
-Loopback: the service listens on `127.0.0.1` by default, and the `/play/...` address it
-gives Ether has that host. Ether's SDK guide says loopback hosts stay blocked for the
-host's own fetches unless `localhost` or `127.0.0.1` is granted to the plugin. If plays
-fail with a blocked-host error, grant `127.0.0.1` to the plugin in Ether's plugin
-settings, or have the service listen on an address Ether is allowed to reach.
+Loopback: the service listens on `127.0.0.1` by default (`SLSKSOURCE_LISTEN`), and the
+`/play/...` address it gives Ether has that host. Ether blocks loopback hosts for the
+host's own fetches unless the plugin is granted the local host. Whenever the service
+listens on loopback, the Ether grant for local host `127.0.0.1` (`localHosts: ["127.0.0.1"]`
+in the plugin's permissions) is required, not optional; without it Ether blocks the
+`/play/...` address. Alternatively have the service listen on an address Ether is
+allowed to reach.
 
 ## slskd requirements
 
@@ -159,7 +161,7 @@ settings, or have the service listen on an address Ether is allowed to reach.
   unavailable and picks another.
 - The search budget (24 searches per 220 s) can run out; further searches fail until it
   refills.
-- Only music (category 3000). Film and episode requests get an empty answer.
+- The manifest asks for music only (category 3000), which is how search stays music-only; stream requests for films and episodes get an empty answer.
 
 ## Install, deploy and roll back
 
@@ -167,7 +169,10 @@ Build: `go build -o slsksource ./cmd/slsksource` (Go version from `go.mod`).
 
 Install on a Linux host with systemd:
 
-1. Create user `slsksource` and add the `slskd` group as a supplementary group.
+1. Create user `slsksource` and add the `slskd` group as a supplementary group. Create
+   the state directory the unit writes to (`ReadWritePaths=/var/lib/slsksource`, also the
+   default `SLSKSOURCE_STATE_DIR`): `install -d -o slsksource -g slsksource /var/lib/slsksource`.
+   Without it the unit fails to start.
 2. Copy the binary to `/usr/local/bin/slsksource`.
 3. Copy `deploy/slsksource.service` to `/etc/systemd/system/` and
    `deploy/slsksource.env.example` to `/etc/slsksource/slsksource.env`; put the TLS
