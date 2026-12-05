@@ -13,8 +13,9 @@ manifest URL over HTTPS.
 - slskd, logged in to Soulseek, with an API key.
 - Read access to slskd's downloads and incomplete folders (the service runs in the
   `slskd` group).
-- Ether 0.3.21 or later, and a music plugin that plays releases answered by a source
-  plugin.
+- Ether with `stream_source` plugin support, and a music plugin that plays releases
+  answered by a source plugin. (The minimum Ether version is not pinned by this
+  repository; it has run on Ether 0.3.29.)
 
 ## How a play goes
 
@@ -36,13 +37,41 @@ manifest URL over HTTPS.
 
 ## Settings
 
-Entered in Ether under Plugins > SlskSource: the slskd address and API key, slskd's
-downloads and incomplete folders, whether to answer with lossless releases only, and
-how many releases to answer a search with.
+Entered in Ether under Plugins > SlskSource. Ether sends them to the service over
+HTTPS (`POST /ether/configure`); the service keeps the last good set in
+`settings.json` in its state directory (mode 0600), so they survive a restart.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `slskdUrl` | `http://127.0.0.1:5030` | Address of slskd. A trailing `/` is removed. |
+| `slskdApiKey` | none (required) | An API key from slskd's configuration. Stored as an Ether secret. |
+| `downloadsDir` | `/var/lib/slskd/downloads` | slskd's finished-downloads folder (full path). |
+| `incompleteDir` | `/var/lib/slskd/incomplete` | slskd's unfinished-downloads folder (full path). |
+| `losslessOnly` | off | Answer with releases that hold a lossless file only. |
+| `maxResults` | `30` | Most releases to answer a search with, 5 to 100 (outside that: 30). |
+
+Without TLS Ether cannot deliver settings. Then the service reads them from
+`SLSKSOURCE_SLSKD_URL`, `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_DOWNLOADS_DIR`,
+`SLSKSOURCE_INCOMPLETE_DIR`, `SLSKSOURCE_LOSSLESS_ONLY` (`true`, `1`, `yes` or `on`)
+and `SLSKSOURCE_MAX_RESULTS`. Saved settings win over these.
+
+## Process options
+
+Set in the service's environment (`/etc/slsksource/slsksource.env`, see
+`deploy/slsksource.env.example`). Ether cannot set them.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SLSKSOURCE_LISTEN` | `127.0.0.1:7010` | Address the service listens on. |
+| `SLSKSOURCE_TLS_CERT` | none | TLS certificate file. With the key, the service speaks HTTPS; without them it speaks plain HTTP. |
+| `SLSKSOURCE_TLS_KEY` | none | TLS key file. |
+| `SLSKSOURCE_STATE_DIR` | `/var/lib/slsksource` | Holds `settings.json` and `releases.json` (the release store). |
+
+`SLSKSOURCE_MODEL_SEEDS` only widens a randomized test; ignore it in production.
 
 ## Search timing and budget
 
-Set in the service's environment (a duration such as `2.5s` or `2m`, or plain
+Also set in the service's environment (a duration such as `2.5s` or `2m`, or plain
 seconds). Unset means the default.
 
 | Variable | Default | Meaning |
@@ -67,11 +96,104 @@ Each setting has bounds: `SLSKSOURCE_FIRST_ANSWER` 0.2 s to 10 s, `_SEARCH_WAIT`
 `_SEARCH_WINDOW` 10 s to 1 h. A value that is not understood, not finite or out of
 range is logged (variable, value) and the default is used.
 
-## Build and test
+## Ether setup
+
+The manifest is `cmd/slsksource/manifest.json` (embedded in the binary). Its main
+fields: id `community.slsksource`, version `0.1.0`, `runtime.kind` `remote`, capability
+`stream_source`, source class `direct`, search category `3000`, health check every
+`60s`, and one permission: the secret `slskdApiKey`. It asks for no network or folder
+permission.
+
+A remote plugin is a service that runs on its own; Ether does not start it.
+
+1. Run the service (see "Install, deploy and roll back") with TLS certificate and key
+   set, so that Ether can deliver its settings.
+2. In Ether, add the plugin by its manifest URL on that service
+   (`https://<SLSKSOURCE_LISTEN address>/...`; use the URL Ether's "add plugin" dialog asks for).
+3. Open Plugins > SlskSource, enter the settings, and press Test. It checks that slskd
+   is logged in to Soulseek and that both folders can be read.
+4. After a deploy that changes the manifest version, press "Check for update".
+
+Loopback: the service listens on `127.0.0.1` by default, and the `/play/...` address it
+gives Ether has that host. Ether's SDK guide says loopback hosts stay blocked for the
+host's own fetches unless `localhost` or `127.0.0.1` is granted to the plugin. If plays
+fail with a blocked-host error, grant `127.0.0.1` to the plugin in Ether's plugin
+settings, or have the service listen on an address Ether is allowed to reach.
+
+## slskd requirements
+
+- A running slskd, logged in to Soulseek (the health check reports it when it is not).
+- An API key in slskd's configuration, with the rights to search and download.
+- slskd's downloads and incomplete folders readable by the service user (the unit adds
+  the `slskd` group). Plays are served from the file slskd is writing, so both folders
+  must be on the same machine.
+- Soulseek's own rules apply: a heavy searcher gets banned, so keep the search budget
+  low. The searches and downloads are made with your Soulseek account.
+- The slskd version this build was tested against is not recorded in the repository.
+
+## How search works in this build
+
+- One query goes out as up to three Soulseek searches at once: as typed, a folded or
+  wider form, and one without edition words and bracketed text.
+- A search runs at most 6 s (`SEARCH_WAIT`), and slskd calls it complete after 5 s
+  without a new response (`SEARCH_QUIET`).
+- The first answer goes to Ether after 2.5 s (`FIRST_ANSWER`) with what has arrived. The
+  search goes on in the background; the same query asked again within 2 minutes
+  (`CACHE_TTL`) gets the grown result and starts no new search.
+- Releases are ranked by how well the files match the query; lossless folders (most
+  files lossless) get a bonus, free upload slots and short queues count for more, and a
+  long queue costs at most 40 points. `losslessOnly` drops the rest.
+- When a play does not start, other users' copies of the same file are tried. If the
+  source in use has sent nothing 3 s after slskd took the request, the next copy is asked
+  too (up to 2 at once). The first to deliver bytes wins and the others are cancelled.
+  One source gets 9 s for its first byte; one request waits 25 s in all.
+- A file whose uploaders all failed is left alone for 60 s, doubling up to 10 min.
+
+## Known limits
+
+- The first answer is fixed by the search timing: about 2.5 s at least, and a search
+  that is still young gives few releases. A search that needs the full wait takes about
+  5 to 6 s.
+- A play fails when every peer rejects the request, goes offline, or sends nothing
+  (no first byte within the limits above). Ether is then told the source is
+  unavailable and picks another.
+- The search budget (24 searches per 220 s) can run out; further searches fail until it
+  refills.
+- Only music (category 3000). Film and episode requests get an empty answer.
+
+## Install, deploy and roll back
+
+Build: `go build -o slsksource ./cmd/slsksource` (Go version from `go.mod`).
+
+Install on a Linux host with systemd:
+
+1. Create user `slsksource` and add the `slskd` group as a supplementary group.
+2. Copy the binary to `/usr/local/bin/slsksource`.
+3. Copy `deploy/slsksource.service` to `/etc/systemd/system/` and
+   `deploy/slsksource.env.example` to `/etc/slsksource/slsksource.env`; put the TLS
+   certificate and key in `/etc/slsksource/`.
+4. `systemctl enable --now slsksource`.
+
+Deploy a new build: keep the old binary beside the new one as `slsksource.<commit>`,
+copy the new one in by writing `slsksource.new` and renaming it over the binary, then
+`systemctl restart slsksource`. Settings, the env file and the certificate are not
+touched. A restart only interrupts plays that are in progress.
+
+Roll back: copy the earlier `slsksource.<commit>` over the binary the same way and
+restart.
+
+Health check: Ether's plugin page shows the plugin's health (polled every 60 s) and the
+Test button. Each is "Ready" only when settings have arrived, slskd is logged in to
+Soulseek, and both folders can be read.
+
+## Tests
 
 ```sh
+go vet ./...
 go test ./...
-go build ./cmd/slsksource
 ```
+
+The `internal/serve` tests model slow peers in real time and take several minutes.
+Set `SLSKSOURCE_MODEL_SEEDS=<n>` to run the randomized model test with more seeds.
 
 License: GPL-3.0-only.

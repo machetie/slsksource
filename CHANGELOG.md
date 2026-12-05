@@ -1,0 +1,52 @@
+# Changelog
+
+Built from the git log of branch `feat/parallel-alternates`. Dates are commit dates.
+Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
+Everything in between is grouped by day.
+
+## c254b79 (2026-12-02; live since 2026-12-03)
+
+- Alternate peers are tried side by side: when the source in use has sent nothing 3 s
+  after slskd took the request, the next copy is asked too (2 at once); the first to
+  deliver bytes wins, the others are cancelled.
+- New process options `SLSKSOURCE_ALT_START_AFTER` (3 s) and `SLSKSOURCE_ALT_PARALLEL` (2).
+
+## 4b48fbc (2026-11-29; deployed 2026-11-29)
+
+- The move of a finished file by slskd no longer counts against a user at the open
+  limit or the stall exits.
+- Search: a comma list in a file name is judged as a genre shelf or an artist more
+  carefully (exact genre phrases, generic parts, plain English words), and comma-named
+  artists match as a unit.
+- Serve: test fixes for a finished download during a seek.
+
+## 2026-11-28
+
+- Another copy of a song plays when the first cannot be had, whatever its format or
+  size. Only the same recording by the same artist counts; guest and remaster tags do
+  not make another song; never a second copy once bytes were sent; an open sees the
+  same copy a play would.
+- Alternates must name the known artist; stricter checks for covers and versions
+  (live, remix, acapella, language versions).
+- A search that Ether cancelled is no error.
+- A file already queued by a user in slskd counts as the attempt, not a refusal.
+
+## 2026-11-27
+
+- Serve: the first byte is looked for again after slskd's answer before a source is
+  given up on; the stall rule judges the source's own silence.
+
+## 2026-11-26
+
+- 0.1.0: answers Ether's music searches (category 3000) from Soulseek through slskd.
+- Searches: one query goes out as several variants side by side, with 5 s of quiet before
+  a search is complete; a refused search is retried; a search budget keeps the account
+  from being banned; every search slskd never started is refunded; slskd being logged
+  out fails new searches at once for 5 s.
+- Answers: come from a growing cached result within Ether's wait, never empty while a
+  search runs; releases are named from folder and file evidence; large folders are cut
+  down to the files the query is about; a rescue search finds other users with a file.
+- Playing: a file is fetched from another user when the first cannot be reached; a
+  failing file cools down (60 s, doubling to 10 min); idle plays are pruned.
+- Library: stable file indexes, majority-lossless detection, bounded store, natural
+  order; the release store is flushed at shutdown.
