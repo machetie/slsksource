@@ -4,6 +4,14 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## Unreleased (branch `fix/no-data-peers`, not deployed)
+
+- A peer that took a download and sent nothing is remembered per peer and file for 10 minutes; the cool-down answers
+  only when every source of the file is dead, so an untried alternate is never blocked by it.
+- One total budget per press (`SLSKSOURCE_PRESS_BUDGET`, 20 s): copies, rescue searches and finds draw on it.
+- `/ether/open` answers 410 `gone` when every source is dead and a search found no other copy (Ether then asks
+  another source in the same press); `/play` and transient states stay 502.
+
 ## c254b79 (2026-12-02; live since 2026-12-03)
 
 - Alternate peers are tried side by side: when the source in use has sent nothing 3 s

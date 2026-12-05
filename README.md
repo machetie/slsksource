@@ -84,6 +84,7 @@ seconds). Unset means the default.
 | `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of the budget. |
 | `SLSKSOURCE_ALT_START_AFTER` | `3s` | When the source in use has sent nothing this long after slskd took the request, the next alternate peer is asked as well (0.5 s to 30 s; no effect at or above the 9 s first-byte wait). |
 | `SLSKSOURCE_ALT_PARALLEL` | `2` | Peers asked at once for one file (1 to 5); the first to deliver bytes wins and the others are cancelled. `1` asks one at a time. |
+| `SLSKSOURCE_PRESS_BUDGET` | `20s` | Total time one press may spend waiting for the first byte across all copies, rescue searches and finds (5 s to 28 s; leaves Ether room inside its 30 s open limit). A stream that has begun is never cut by it. |
 
 Only searches that reach slskd count against the budget; answers from the cache are
 free. A search that slskd did not start (refused with 429 or 409, any other error
@@ -202,3 +203,11 @@ The `internal/serve` tests model slow peers in real time and take several minute
 Set `SLSKSOURCE_MODEL_SEEDS=<n>` to run the randomized model test with more seeds.
 
 License: GPL-3.0-only.
+
+## When a file is gone
+
+SlskSource remembers, for 10 minutes, each peer that took a download of a file and sent nothing (per peer and per
+file: the same peer's other files are still asked). When every known source of a file is dead and no other copy is
+known, `/ether/open` answers HTTP 410 `gone` (one log line: `open <file>: gone (<reason>)`); Ether treats 404/410
+from open as a refusal and asks another source in the same press. A search that merely failed (busy, timed out),
+slskd's transient states and the `/play` route stay 502.
