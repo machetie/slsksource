@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   release:
+    timeout-minutes: 40
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -44,7 +45,7 @@ jobs:
       - name: Vet and test
         run: |
           go vet ./...
-          go test ./...
+          go test -timeout 20m ./...
 
       - name: Build static binaries and checksums
         run: |
