@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -37,6 +38,16 @@ type Server struct {
 	// real is the size slskd reported per remote file name when it differs
 	// from the announced one; guarded by mu.
 	real map[string]int64
+
+	// found caches the finished path per remote name; miss remembers, per
+	// remote name and real size, the folder a scan that found nothing ended
+	// in and its modification time, so that the scan is not repeated while
+	// that folder is unchanged; scans counts the downloads-folder scans made.
+	// fmu guards both maps.
+	fmu   sync.Mutex
+	found map[string]string
+	miss  map[string]missMemo
+	scans atomic.Int64
 
 	Daemon        func() Daemon
 	DownloadsDir  func() string
@@ -406,6 +417,82 @@ func findDir(dir, name string) (string, bool) {
 // Complete is the finished download of a file, if slskd has it: it keeps a
 // finished file in <downloads>/<the remote folder's own name>/.
 func (s *Server) Complete(f library.File) (string, bool) {
+	// A path found before is checked with one stat, not a new scan.
+	s.fmu.Lock()
+	cached := s.found[f.Remote]
+	s.fmu.Unlock()
+	if cached != "" {
+		if st, err := os.Stat(cached); err == nil && st.Mode().IsRegular() && (st.Size() == f.Size || st.Size() == s.realSize(f)) {
+			return cached, true
+		}
+		s.fmu.Lock()
+		delete(s.found, f.Remote)
+		s.fmu.Unlock()
+	}
+	key := f.Remote + "\x00" + strconv.FormatInt(s.realSize(f), 10)
+	s.fmu.Lock()
+	m := s.miss[key]
+	s.fmu.Unlock()
+	if m.dir != "" {
+		// Nothing was there when the folder last looked the same; a file moved
+		// in (slskd renames a finished download into place) changes its mtime.
+		// A time too close to the scan proves little (coarse clocks).
+		if st, err := os.Stat(m.dir); err == nil && st.ModTime().Equal(m.mtime) && m.at.Sub(m.mtime) > 2*time.Second {
+			return "", false
+		}
+	}
+	// What the scan will look at is read before it, so that a file moved in
+	// meanwhile changes the time that is compared next.
+	at := time.Now()
+	var memo missMemo
+	if folder := s.foundFolder(f); folder != "" {
+		if st, err := os.Stat(folder); err == nil {
+			memo = missMemo{dir: folder, mtime: st.ModTime(), at: at}
+		}
+	} else if st, err := os.Stat(s.DownloadsDir()); err == nil {
+		memo = missMemo{dir: s.DownloadsDir(), mtime: st.ModTime(), at: at}
+	}
+	p, ok := s.scanComplete(f)
+	if !ok {
+		s.fmu.Lock()
+		if s.miss == nil || len(s.miss) > 4096 {
+			s.miss = map[string]missMemo{}
+		}
+		if memo.dir != "" {
+			s.miss[key] = memo
+		}
+		s.fmu.Unlock()
+	}
+	if ok {
+		s.fmu.Lock()
+		if s.found == nil || len(s.found) > 4096 {
+			s.found = map[string]string{}
+		}
+		s.found[f.Remote] = p
+		s.fmu.Unlock()
+	}
+	return p, ok
+}
+
+type missMemo struct {
+	dir   string
+	mtime time.Time
+	at    time.Time
+}
+
+// foundFolder is the remote folder's own folder inside the downloads folder, "" when absent.
+func (s *Server) foundFolder(f library.File) string {
+	parts := remoteParts(f.Remote)
+	if len(parts) < 2 {
+		return ""
+	}
+	dir, _ := findDir(s.DownloadsDir(), parts[len(parts)-2])
+	return dir
+}
+
+// scanComplete looks through the downloads folder for the finished file.
+func (s *Server) scanComplete(f library.File) (string, bool) {
+	s.scans.Add(1)
 	parts := remoteParts(f.Remote)
 	if len(parts) < 2 {
 		return "", false
