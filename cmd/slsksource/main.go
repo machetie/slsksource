@@ -60,6 +60,7 @@ func main() {
 	defer stop()
 
 	proc := config.LoadProcess()
+	config.WarnRemovedEnv()
 	if err := os.MkdirAll(proc.StateDir, 0o700); err != nil {
 		log.Fatalf("slsksource: state directory: %v", err)
 	}
@@ -81,12 +82,6 @@ func main() {
 		Store:        releases,
 		LosslessOnly: func() bool { s, _ := store.Get(); return s.LosslessOnly },
 		MaxResults:   func() int { s, _ := store.Get(); return s.MaxResults },
-		FirstAnswer:  proc.FirstAnswer,
-		Wait:         proc.SearchWait,
-		Quiet:        proc.SearchQuiet,
-		Fresh:        proc.CacheTTL,
-		Budget:       proc.SearchBudget,
-		Window:       proc.BudgetWindow,
 	}
 	player := &serve.Server{
 		Daemon: func() serve.Daemon {
@@ -113,9 +108,7 @@ func main() {
 		},
 		DownloadsDir:  func() string { s, _ := store.Get(); return s.DownloadsDir },
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
-		AltStartAfter: proc.AltStartAfter,
-		AltParallel:   altParallel(proc.AltParallel),
-		Budget:        proc.PressBudget,
+		AltParallel:   2,
 	}
 
 	songs := &fallback{player: player, find: searcher.AlternatesStrict}
@@ -377,12 +370,3 @@ type statusRecorder struct {
 }
 
 func (s *statusRecorder) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
-
-// altParallel is how many peers may be asked at once for one file: 2 unless
-// SLSKSOURCE_ALT_PARALLEL says otherwise (1: one at a time, as before).
-func altParallel(n int) int {
-	if n <= 0 {
-		return 2
-	}
-	return n
-}

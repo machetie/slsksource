@@ -8,14 +8,12 @@ package config
 import (
 	"encoding/json"
 	"log"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 type Process struct {
@@ -30,27 +28,6 @@ type Process struct {
 	// (header X-Ether-Plugin-Credential or query parameter token). Empty: only
 	// loopback callers may change settings.
 	Token string
-
-	// Search timing and budget (SLSKSOURCE_FIRST_ANSWER, _SEARCH_WAIT, _SEARCH_QUIET,
-	// _CACHE_TTL, _SEARCH_WINDOW take a duration such as "2.5s" or plain seconds;
-	// _SEARCH_BUDGET a count). 0 means the default of the search package.
-	FirstAnswer  time.Duration
-	SearchWait   time.Duration
-	SearchQuiet  time.Duration
-	CacheTTL     time.Duration
-	SearchBudget int
-	BudgetWindow time.Duration
-
-	// Alternate peers (SLSKSOURCE_ALT_START_AFTER a duration, _ALT_PARALLEL a
-	// count): 0 means the default (3 s, 2 at once); ALT_PARALLEL=1 asks one
-	// peer at a time.
-	AltStartAfter time.Duration
-	AltParallel   int
-
-	// PressBudget (SLSKSOURCE_PRESS_BUDGET, 5s to 28s) is the total time one
-	// press may wait for its first byte across all the copies it tries; 0 means
-	// the default (20 s, leaving Ether 10 s of its 30 s to open a stream).
-	PressBudget time.Duration
 }
 
 func LoadProcess() Process {
@@ -61,57 +38,24 @@ func LoadProcess() Process {
 		StateDir:  env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
 		PublicURL: env("SLSKSOURCE_PUBLIC_URL", ""),
 		Token:     env("SLSKSOURCE_TOKEN", ""),
-
-		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER", 200*time.Millisecond, 10*time.Second),
-		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT", time.Second, time.Minute),
-		SearchQuiet:  envDuration("SLSKSOURCE_SEARCH_QUIET", 500*time.Millisecond, 30*time.Second),
-		CacheTTL:     envDuration("SLSKSOURCE_CACHE_TTL", 5*time.Second, time.Hour),
-		SearchBudget: envInt("SLSKSOURCE_SEARCH_BUDGET", 1, 200),
-		BudgetWindow: envDuration("SLSKSOURCE_SEARCH_WINDOW", 10*time.Second, time.Hour),
-
-		AltStartAfter: envDuration("SLSKSOURCE_ALT_START_AFTER", 500*time.Millisecond, 30*time.Second),
-		AltParallel:   envInt("SLSKSOURCE_ALT_PARALLEL", 1, 5),
-
-		PressBudget: envDuration("SLSKSOURCE_PRESS_BUDGET", 5*time.Second, 28*time.Second),
 	}
 }
 
-// envDuration reads a duration ("2.5s", "2m") or a number of seconds between
-// min and max. It is 0, which selects the default, when the variable is unset;
-// a value that is not understood, not finite or out of range also gives 0, with
-// one log line naming the variable and the bad value.
-func envDuration(k string, min, max time.Duration) time.Duration {
-	v := env(k, "")
-	if v == "" {
-		return 0
-	}
-	d, ok := time.Duration(0), false
-	if pd, err := time.ParseDuration(v); err == nil {
-		d, ok = pd, true
-	} else if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) &&
-		f >= min.Seconds() && f <= max.Seconds() { // checked in seconds: no overflow
-		d, ok = time.Duration(f*float64(time.Second)), true
-	}
-	if !ok || d < min || d > max {
-		log.Printf("slsksource: %s=%q is not a duration from %s to %s (such as \"2.5s\" or plain seconds); using the default", k, v, min, max)
-		return 0
-	}
-	return d
+// removedEnv lists process options that no longer exist. SlskSource ignores
+// them; the defaults they used to override apply.
+var removedEnv = []string{
+	"SLSKSOURCE_FIRST_ANSWER", "SLSKSOURCE_SEARCH_WAIT", "SLSKSOURCE_SEARCH_QUIET",
+	"SLSKSOURCE_CACHE_TTL", "SLSKSOURCE_SEARCH_BUDGET", "SLSKSOURCE_SEARCH_WINDOW",
+	"SLSKSOURCE_ALT_START_AFTER", "SLSKSOURCE_ALT_PARALLEL", "SLSKSOURCE_PRESS_BUDGET",
 }
 
-// envInt reads a whole number between min and max; 0 (the default) when
-// unset, or not understood or out of range, which is logged.
-func envInt(k string, min, max int) int {
-	v := env(k, "")
-	if v == "" {
-		return 0
+// WarnRemovedEnv logs one line for each removed option that is set.
+func WarnRemovedEnv() {
+	for _, k := range removedEnv {
+		if env(k, "") != "" {
+			log.Printf("slsksource: %s is no longer an option and is ignored; the built-in value is used", k)
+		}
 	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < min || n > max {
-		log.Printf("slsksource: %s=%q is not a whole number from %d to %d; using the default", k, v, min, max)
-		return 0
-	}
-	return n
 }
 
 // Settings are the owner-editable settings (keys match settings.schema.json).

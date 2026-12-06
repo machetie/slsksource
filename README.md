@@ -144,15 +144,6 @@ The script and the Docker route write these for you. Set them in the env file (`
 | `SLSKSOURCE_STATE_DIR` | `/var/lib/slsksource` | Where `settings.json` and `releases.json` (the list of found releases) live. |
 | `SLSKSOURCE_TLS_CERT` | none | TLS certificate file. With the key, the service speaks HTTPS and Ether can deliver settings. |
 | `SLSKSOURCE_TLS_KEY` | none | TLS key file. |
-| `SLSKSOURCE_FIRST_ANSWER` | `2.5s` | How long a search waits before answering with what has arrived (0.2s to 10s). |
-| `SLSKSOURCE_SEARCH_WAIT` | `6s` | The longest one Soulseek search runs (1s to 60s). |
-| `SLSKSOURCE_SEARCH_QUIET` | `5s` | Quiet time before slskd calls a search done (0.5s to 30s). |
-| `SLSKSOURCE_CACHE_TTL` | `2m` | How long a search result is reused (5s to 1h). |
-| `SLSKSOURCE_SEARCH_BUDGET` | `24` | Searches sent to slskd per window, 1 to 200. Soulseek bans heavy searchers, so keep it low. |
-| `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of that budget (10s to 1h). |
-| `SLSKSOURCE_ALT_START_AFTER` | `3s` | Ask the next peer as well when the first sent nothing this long (0.5s to 30s). |
-| `SLSKSOURCE_ALT_PARALLEL` | `2` | Peers asked at once for one file, 1 to 5. The first to send bytes wins. |
-| `SLSKSOURCE_PRESS_BUDGET` | `20s` | Total time one play may wait for its first byte (5s to 28s). |
 
 `SLSKSOURCE_MODEL_SEEDS` only widens a test. Ignore it.
 
