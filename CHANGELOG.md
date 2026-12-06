@@ -9,6 +9,14 @@ Everything in between is grouped by day.
 - `slsksource --version` prints the version and exits without starting the server.
 - CI (`go vet`, `go test`) on pull requests and pushes to `main`; a release workflow builds static linux amd64 and arm64
   binaries with a sha256 file when a tag `v*` is pushed.
+- Fixes found in a bug hunt:
+  - A finished file whose size differs from the size announced in the search is used and sent whole, instead of failing the play (911ea56).
+  - A substitute copy chosen by the fallback is kept for 5 minutes and gives way to the finished file; seeking needs a copy of the same size (789802d).
+  - Play links use `SLSKSOURCE_PUBLIC_URL` when set, else the listen address, else the Host the request used for a wildcard listen; they never contain `0.0.0.0` (ca84284).
+  - A corrupt `releases.json` is kept as `releases.json.corrupt-<time>` and logged as an ERROR, instead of being silently dropped (172050a).
+  - A wrong slskd API key and a slskd URL without `http://` give clear messages; a bad `fileIndex` answers 400 (d9f6360).
+  - The lookup of a finished file remembers the path it found and rescans at most every 2 s while a partial file is arriving (8e51bc4).
+- Setup script `scripts/setup.sh`, Dockerfile, docker-compose and `.env.example` for friends; README rewritten.
 - Changes listed below under the former "Unreleased" heading.
 
 ## Former Unreleased (branch `fix/no-data-peers`)

@@ -12,7 +12,7 @@ This is an unofficial project. It is not affiliated with Soulseek or slskd.
 - Ether, already running, with Plex set up. Ether must be able to reach this machine.
 - A Soulseek account. It is free: slskd creates it the first time you log in with a new name and password.
 - slskd, logged in to Soulseek, with an API key (a password that lets SlskSource use slskd). The Docker route below sets up slskd for you.
-- A Music plugin version that plays releases from other source plugins. Music plugin version: see RELEASE NOTES.
+- A Music plugin build that plays releases from source plugins like this one. The stock Music plugin 0.3.3 does not do this yet; the person who gave you this plugin gives you that package too (a change for the official Music plugin is prepared).
 - For the script route: `curl`, and either a ready-made `slsksource` program file or Go (the version named in `go.mod`) to build it.
 
 slskd and SlskSource must run on the same machine, because SlskSource plays the file slskd is still writing.
@@ -91,7 +91,7 @@ Ether only sends a plugin its settings over HTTPS (a secure address). This setup
 2. Paste the address the script printed (it ends in `?token=` and a long string). Confirm.
 3. Open SlskSource in the plugin list and go to its permissions ("On your network"). Allow the local host `127.0.0.1`. Ether blocks a plugin that lives on the same machine until you do. Skip this step only if SlskSource listens on another address.
 4. Press Test on the SlskSource page, or wait a minute for the health check. It should say Ready.
-5. Make sure your Music plugin is the version named in the release notes.
+5. Make sure your Music plugin is a build that plays releases from source plugins (the package from the person who gave you this plugin; the stock Music plugin 0.3.3 does not yet).
 
 The token in the address is a password. Anyone who has it can use your SlskSource. Do not post the address.
 
@@ -134,7 +134,7 @@ The script and the Docker route write these for you. Set them in the env file (`
 | `SLSKSOURCE_MAX_RESULTS` | `30` | Most releases per search, 5 to 100. |
 | `SLSKSOURCE_LISTEN` | `127.0.0.1:7010` | Address and port the service listens on. |
 | `SLSKSOURCE_TOKEN` | none | Password that every call from Ether must carry (the `?token=` in the plugin address). Without it, only the same machine may save settings, and anyone who can reach the port can search and start downloads. Always set it when the service listens on more than loopback. |
-| `SLSKSOURCE_PUBLIC_URL` | none | The address Ether uses to reach the service, for example `http://192.168.1.20:7010`. Needed when the service listens on `0.0.0.0` or in Docker, because play links are built from it. |
+| `SLSKSOURCE_PUBLIC_URL` | none | The address Ether uses to reach the service, for example `http://192.168.1.20:7010` (must start with `http://` or `https://`; the service refuses to start on anything else). When set, it is used for every play link. When not set, play links use the listen address if it names a host, and for a wildcard listen (`0.0.0.0`, `[::]` or just a port) the host the request from Ether arrived with. Set it when Ether reaches the service through another name or address than the one the service listens on, for example in Docker. |
 | `SLSKSOURCE_STATE_DIR` | `/var/lib/slsksource` | Where `settings.json` and `releases.json` (the list of found releases) live. |
 | `SLSKSOURCE_TLS_CERT` | none | TLS certificate file. With the key, the service speaks HTTPS and Ether can deliver settings. |
 | `SLSKSOURCE_TLS_KEY` | none | TLS key file. |
