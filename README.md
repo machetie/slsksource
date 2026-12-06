@@ -37,7 +37,7 @@ Useful script options: `--binary PATH` (use a ready program file), `--ether-host
 
 ### Route B: Docker
 
-This starts slskd and SlskSource together. You need Docker with the compose plugin.
+This starts slskd and SlskSource together. You need Docker with the compose plugin. The compose file pins slskd to the released version `0.26.2` (not `latest`); raise it on purpose when you want a newer slskd.
 
 1. Copy the settings file and fill it in:
 
@@ -88,17 +88,21 @@ Ether only sends a plugin its settings over HTTPS (a secure address). This setup
 ## Add it to Ether
 
 1. In Ether, open Plugins and choose Add plugin.
-2. Paste the address the script printed (it ends in `?token=` and a long string). Confirm.
-3. Open SlskSource in the plugin list and go to its permissions ("On your network"). Allow the local host `127.0.0.1`. Ether blocks a plugin that lives on the same machine until you do. Skip this step only if SlskSource listens on another address.
+2. Paste the address the script printed (it ends in `?token=` and a long string). Switch on "Allow local network address" in the Add plugin dialog: without it Ether 0.3.30 refuses an address on your own network and only says "Something went wrong". Confirm.
+3. Open SlskSource in the plugin list and go to its permissions ("On your network"). Allow the local host `127.0.0.1`. In a clean test with Ether 0.3.30 the health check showed Ready without this, so it is not needed to add the plugin. It may still be needed for play links that point to this machine, so allow it when SlskSource and Ether run on the same machine. Skip this step if SlskSource listens on another address.
 4. Press Test on the SlskSource page, or wait a minute for the health check. It should say Ready.
 5. Make sure your Music plugin is a build that plays releases from source plugins (the package from the person who gave you this plugin; the stock Music plugin 0.3.3 does not yet).
 
 The token in the address is a password. Anyone who has it can use your SlskSource. Do not post the address.
 
+The token does not protect the play links (`/play/...`). They only serve files of releases the plugin has already listed, and the ids are not guessable, but anyone who can reach the port and knows one can stream it. So do not expose port 7010 to the internet; keep it on your own network (the default only listens on this machine).
+
 ## Is it working?
 
 - The service answers: `curl http://127.0.0.1:7010/manifest.json` prints some JSON.
 - The health check: `curl -H "X-Ether-Plugin-Credential: YOUR-TOKEN" http://127.0.0.1:7010/ether/health` prints `"status":"ok"` when slskd is logged in to Soulseek and both folders can be read. The same check shows in Ether as Ready.
+- A search without Ether: `curl -H "X-Ether-Plugin-Credential: YOUR-TOKEN" "http://127.0.0.1:7010/ether/search?query=ARTIST%20ALBUM&category=3000"` prints the releases it found.
+- Ether's log may warn `plugin configuration requires TLS` when it delivers settings. That is harmless: SlskSource reads its settings from its env file.
 - The log: `journalctl -u slsksource -n 30` (Docker: `docker compose logs slsksource`). A search shows a line `search "..."`.
 - A real test: in the Music plugin, search for an album that your other sources do not have. A first search can take 5 to 6 seconds.
 
@@ -106,6 +110,8 @@ The token in the address is a password. Anyone who has it can use your SlskSourc
 
 | What you see | Likely cause | What to do |
 | --- | --- | --- |
+| Ether says "Something went wrong" when you add the address | "Allow local network address" is off in the Add plugin dialog | Turn it on and add the plugin again. |
+| After `--uninstall` Ether shows the plugin as an error (`remote: plugin request failed`) | The service is gone, the plugin is still listed | Remove the plugin in Ether. |
 | The script says slskd "refused the API key" | Wrong key, or the key has the wrong rights | Copy the key again from slskd's configuration. It must be allowed to search and download. |
 | The script says "nothing answered at ..." | Wrong address, or slskd is not running | Open the slskd address in a browser. Docker: `docker compose ps`. The address needs `http://` at the start. |
 | Health says "slskd is not logged in to Soulseek" | Wrong Soulseek name or password, or Soulseek is down | Fix the login in slskd's web page and wait a minute. |
