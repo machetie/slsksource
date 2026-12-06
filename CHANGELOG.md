@@ -16,6 +16,10 @@ Everything in between is grouped by day.
   - A corrupt `releases.json` is kept as `releases.json.corrupt-<time>` and logged as an ERROR, instead of being silently dropped (172050a).
   - A wrong slskd API key and a slskd URL without `http://` give clear messages; a bad `fileIndex` answers 400 (d9f6360).
   - The lookup of a finished file remembers the path it found and rescans at most every 2 s while a partial file is arriving (8e51bc4).
+  - The learned real size and the cached finished path are kept per user and path, so two peers sharing a file name no longer mix (9d0c7be).
+  - The cached finished file is re-checked with Lstat, so a symlink swapped in afterwards is not served (f48e67a).
+  - Play links prefer the request's Host header; `X-Forwarded-Host` is accepted only as a plain host[:port] (698863d).
+- Known limitations: an old partial file is still served before the new download has delivered data (unchanged from 0.1.0).
 - Setup script `scripts/setup.sh`, Dockerfile, docker-compose and `.env.example` for friends; README rewritten.
 - Changes listed below under the former "Unreleased" heading.
 
