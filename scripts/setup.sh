@@ -40,7 +40,7 @@ Run it as root. It asks for what it needs; every question can be answered up fro
                          checkout, else build from the checkout if Go is installed)
   --slskd-url URL        address of slskd            (env SLSKSOURCE_SLSKD_URL)
   --slskd-key KEY        slskd API key               (env SLSKSOURCE_SLSKD_API_KEY)
-                         (a key on the command line shows in `ps`: prefer the env
+                         (a key on the command line shows in the process list: prefer the env
                          variable or the prompt)
   --downloads-dir DIR    slskd's finished downloads  (env SLSKSOURCE_DOWNLOADS_DIR)
   --incomplete-dir DIR   slskd's unfinished downloads (env SLSKSOURCE_INCOMPLETE_DIR)
