@@ -10,8 +10,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 example="$root/.env.example"
 target="$root/.env"
 
-if [ ! -f "$example" ]; then
-  echo "make-env: $example not found" >&2
+if [ ! -f "$example" ] || [ ! -r "$example" ]; then
+  echo "make-env: $example not found or not readable" >&2
   exit 1
 fi
 if [ -e "$target" ]; then
@@ -28,23 +28,46 @@ token="$(gen)"
 uid="$(id -u)"
 gid="$(id -g)"
 
-# Create the file atomically with mode 600, and fail if it appeared in the meantime.
+# Build the file under a temporary name in the same directory (mode 600 before any secret is
+# written), and move it to .env only when everything worked. A failed run leaves no .env.
 umask 077
-if ! (set -o noclobber; : >"$target") 2>/dev/null; then
-  echo "make-env: $target already exists; nothing changed."
-  exit 0
+tmp="$(mktemp "$root/.env.tmp.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+chmod 600 "$tmp"
+
+keys=(SLSKD_API_KEY SLSKD_WEB_PASSWORD SLSKSOURCE_TOKEN SLSK_UID SLSK_GID)
+vals=("$key" "$web" "$token" "$uid" "$gid")
+sedargs=(-e "")
+appended=()
+for i in "${!keys[@]}"; do
+  if grep -q "^${keys[$i]}=" "$example"; then
+    sedargs+=(-e "s/^${keys[$i]}=.*/${keys[$i]}=${vals[$i]}/")
+  else
+    appended+=("$i")
+  fi
+done
+sed "${sedargs[@]}" "$example" >"$tmp"
+for i in "${appended[@]}"; do
+  printf '%s=%s\n' "${keys[$i]}" "${vals[$i]}" >>"$tmp"
+done
+
+# Final step that cannot overwrite: a hard link fails if .env appeared in the meantime.
+if ! ln "$tmp" "$target" 2>/dev/null; then
+  if [ -e "$target" ]; then
+    echo "make-env: $target already exists; nothing changed."
+    exit 0
+  fi
+  echo "make-env: could not create $target" >&2
+  exit 1
 fi
-sed \
-  -e "s/^SLSKD_API_KEY=.*/SLSKD_API_KEY=$key/" \
-  -e "s/^SLSKD_WEB_PASSWORD=.*/SLSKD_WEB_PASSWORD=$web/" \
-  -e "s/^SLSKSOURCE_TOKEN=.*/SLSKSOURCE_TOKEN=$token/" \
-  -e "s/^SLSK_UID=.*/SLSK_UID=$uid/" \
-  -e "s/^SLSK_GID=.*/SLSK_GID=$gid/" \
-  "$example" >"$target"
-chmod 600 "$target"
 
 echo "make-env: wrote $target (mode 600)."
 echo "Generated: SLSKD_API_KEY, SLSKD_WEB_PASSWORD, SLSKSOURCE_TOKEN."
 echo "Set from this user: SLSK_UID=$uid, SLSK_GID=$gid."
+if [ "${#appended[@]}" -gt 0 ]; then
+  names=""
+  for i in "${appended[@]}"; do names="$names ${keys[$i]}"; done
+  echo "Not in .env.example, so appended at the end:$names."
+fi
 echo "Still to fill in by hand: SOULSEEK_USERNAME and SOULSEEK_PASSWORD (your Soulseek account)."
 echo "Open $target in an editor; the secrets are in that file only."

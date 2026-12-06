@@ -115,7 +115,7 @@ Ether only sends a plugin its settings over HTTPS (a secure address). This setup
 
 ## Settings reference
 
-The script and the Docker route write these for you. Set them in the env file (`/etc/slsksource/slsksource.env`; Docker: `docker-compose.yml` and `.env`). The service reads them when it starts. A value that is not understood or out of range is logged and the default is used. Time values look like `2.5s` or `2m`, or plain seconds.
+The script and the Docker route write these for you. Set them in the env file (`/etc/slsksource/slsksource.env`; Docker: `docker-compose.yml` and `.env`). The service reads them when it starts. A value that is not understood or out of range is logged and the default is used.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
