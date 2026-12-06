@@ -423,7 +423,7 @@ func (s *Server) Complete(user string, f library.File) (string, bool) {
 	cached := s.found[fk]
 	s.fmu.Unlock()
 	if cached != "" {
-		if st, err := os.Stat(cached); err == nil && st.Mode().IsRegular() && (st.Size() == f.Size || st.Size() == s.realSize(user, f)) {
+		if st, err := os.Lstat(cached); err == nil && st.Mode().IsRegular() && (st.Size() == f.Size || st.Size() == s.realSize(user, f)) {
 			return cached, true
 		}
 		s.fmu.Lock()
