@@ -35,7 +35,7 @@ func TestPathsDoNotEscapeTheDownloadFolders(t *testing.T) {
 	if p, ok := s.partial("peer", evil); ok {
 		t.Errorf("traversal resolved: %s", p)
 	}
-	if p, ok := s.Complete(evil); ok {
+	if p, ok := s.Complete("peer", evil); ok {
 		t.Errorf("traversal resolved: %s", p)
 	}
 }
