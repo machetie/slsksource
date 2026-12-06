@@ -114,10 +114,7 @@ func TestDeadMarkClearedWhenTheFileArrivesFast(t *testing.T) {
 	finish := func(down string) {
 		dir := filepath.Join(down, "Metallica")
 		_ = os.MkdirAll(dir, 0o755)
-		// Write beside the final name and rename, so the server never sees a half-written file.
-		tmp := filepath.Join(down, ".finish.tmp")
-		_ = os.WriteFile(tmp, all, 0o644)
-		_ = os.Rename(tmp, filepath.Join(dir, `03 Bitch (_Rough Mix_).flac`))
+		_ = os.WriteFile(filepath.Join(dir, `03 Bitch (_Rough Mix_).flac`), all, 0o644)
 	}
 	t.Run("already finished", func(t *testing.T) {
 		s, _, down, _ := setup(t)

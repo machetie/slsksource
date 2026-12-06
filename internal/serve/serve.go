@@ -423,7 +423,7 @@ func (s *Server) Complete(user string, f library.File) (string, bool) {
 	cached := s.found[fk]
 	s.fmu.Unlock()
 	if cached != "" {
-		if st, err := os.Lstat(cached); err == nil && st.Mode().IsRegular() && (st.Size() == f.Size || st.Size() == s.realSize(user, f)) {
+		if st, err := os.Lstat(cached); err == nil && st.Mode().IsRegular() && s.sizeFinished(user, f, st.Size()) {
 			return cached, true
 		}
 		s.fmu.Lock()
@@ -507,10 +507,24 @@ func (s *Server) scanComplete(user string, f library.File) (string, bool) {
 		return "", false
 	}
 	st, err := os.Stat(p)
-	if err != nil || (st.Size() != f.Size && st.Size() != s.realSize(user, f)) {
+	if err != nil || !s.sizeFinished(user, f, st.Size()) {
 		return "", false
 	}
 	return p, true
+}
+
+// sizeFinished says whether a file of n bytes is the whole file: only when n is
+// positive and equals a known expected size (announced or learned). An empty
+// file, or one of unknown expected size, is never finished by size alone.
+func (s *Server) sizeFinished(user string, f library.File, n int64) bool {
+	if n <= 0 {
+		return false
+	}
+	if f.Size > 0 && n == f.Size {
+		return true
+	}
+	real := s.realSize(user, f)
+	return real > 0 && n == real
 }
 
 // realSize is the size slskd reported for the file's transfer when it differs
