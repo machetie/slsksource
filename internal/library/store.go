@@ -241,11 +241,12 @@ type Copy struct {
 	File File
 }
 
-// Copies lists other users' copies of f among the remembered releases: the
-// same file name (letters and digits), the same size and the same song: when
-// both lengths are known they agree within 2 s, else the last folder name
-// matches (letters and digits). At most limit, newest releases first. A release that has a copy
-// counts as used.
+// Copies lists other users' copies of f among the remembered releases. A copy
+// counts as the same song when its file name matches f's (letters and digits
+// only), its size is equal, and sameSong agrees: when both lengths are known
+// they differ by no more than 2 s; with either length unknown the name and size
+// rule alone decides. At most limit, newest releases first. A release that has
+// a copy counts as used.
 func (s *Store) Copies(user string, f File, limit int) []Copy {
 	want := squashName(f.Path)
 	s.mu.Lock()
