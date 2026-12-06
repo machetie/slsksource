@@ -112,5 +112,5 @@ jobs:
       - name: Check the compose file
         run: |
           cp .env.example .env
-          sed -i 's/^SLSKSOURCE_TOKEN=$/SLSKSOURCE_TOKEN=ci-token/' .env
+          sed -i 's/^\([A-Z_]*\)=$/\1=ci-value/' .env
           docker compose config >/dev/null
