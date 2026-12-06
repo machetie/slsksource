@@ -209,7 +209,7 @@ func main() {
 			ReleaseFiles: func(c *sdk.Context, req sdk.ReleaseFilesRequest) (sdk.ReleaseFilesResponse, error) {
 				r, ok := releases.Get(req.ID)
 				if !ok {
-					return sdk.ReleaseFilesResponse{}, fmt.Errorf("unknown release %s", req.ID)
+					return sdk.ReleaseFilesResponse{}, errForgotten(req.ID)
 				}
 				out := sdk.ReleaseFilesResponse{Files: make([]sdk.PluginReleaseFile, 0, len(r.Files))}
 				for _, f := range r.Files {
@@ -220,7 +220,7 @@ func main() {
 			OpenStream: func(c *sdk.Context, req sdk.OpenStreamRequest) (sdk.OpenStreamResponse, error) {
 				r, ok := releases.Get(req.StreamID)
 				if !ok {
-					return sdk.OpenStreamResponse{}, fmt.Errorf("unknown release %s", req.StreamID)
+					return sdk.OpenStreamResponse{}, errForgotten(req.StreamID)
 				}
 				if err := badFileIndex(r, req); err != nil {
 					return sdk.OpenStreamResponse{}, err
@@ -370,3 +370,9 @@ type statusRecorder struct {
 }
 
 func (s *statusRecorder) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
+
+// errForgotten answers a files or open call for a release the store no longer
+// holds: 410 gone, which Ether counts as a refusal and asks another source.
+func errForgotten(id string) error {
+	return sdk.NewRouteError(http.StatusGone, "gone", fmt.Sprintf("release %s is not known (forgotten)", id))
+}
