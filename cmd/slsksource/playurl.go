@@ -33,14 +33,43 @@ func playBaseFor(listen, public, requestHost string, tls bool) (string, error) {
 	return scheme + "://" + requestHost, nil
 }
 
-// hostOf is the Host header the call reached us with ("" when unknown).
+// hostOf is the Host header the call reached us with ("" when unknown). The
+// request's own Host wins; X-Forwarded-Host is used only when Host is absent and
+// the value is a plain host[:port].
 func hostOf(headers map[string]string) string {
-	for _, name := range []string{"X-Forwarded-Host", "Host"} {
+	get := func(name string) string {
 		for k, v := range headers {
-			if strings.EqualFold(k, name) && strings.TrimSpace(v) != "" {
+			if strings.EqualFold(k, name) {
 				return strings.TrimSpace(strings.Split(v, ",")[0])
 			}
 		}
+		return ""
+	}
+	if h := get("Host"); h != "" {
+		return h
+	}
+	if h := get("X-Forwarded-Host"); validHostPort(h) {
+		return h
 	}
 	return ""
+}
+
+// validHostPort reports whether v is a syntactically plain host[:port]: no
+// scheme, path, query, userinfo or spaces.
+func validHostPort(v string) bool {
+	if v == "" || strings.ContainsAny(v, " \t\r\n/\\?#@") {
+		return false
+	}
+	u, err := url.Parse("http://" + v)
+	if err != nil || u.User != nil || u.Host != v || u.Path != "" || u.Hostname() == "" {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }

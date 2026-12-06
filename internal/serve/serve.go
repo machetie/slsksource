@@ -416,20 +416,21 @@ func findDir(dir, name string) (string, bool) {
 
 // Complete is the finished download of a file, if slskd has it: it keeps a
 // finished file in <downloads>/<the remote folder's own name>/.
-func (s *Server) Complete(f library.File) (string, bool) {
+func (s *Server) Complete(user string, f library.File) (string, bool) {
+	fk := user + "\x00" + f.Remote
 	// A path found before is checked with one stat, not a new scan.
 	s.fmu.Lock()
-	cached := s.found[f.Remote]
+	cached := s.found[fk]
 	s.fmu.Unlock()
 	if cached != "" {
-		if st, err := os.Stat(cached); err == nil && st.Mode().IsRegular() && (st.Size() == f.Size || st.Size() == s.realSize(f)) {
+		if st, err := os.Lstat(cached); err == nil && st.Mode().IsRegular() && (st.Size() == f.Size || st.Size() == s.realSize(user, f)) {
 			return cached, true
 		}
 		s.fmu.Lock()
-		delete(s.found, f.Remote)
+		delete(s.found, fk)
 		s.fmu.Unlock()
 	}
-	key := f.Remote + "\x00" + strconv.FormatInt(s.realSize(f), 10)
+	key := fk + "\x00" + strconv.FormatInt(s.realSize(user, f), 10)
 	s.fmu.Lock()
 	m := s.miss[key]
 	s.fmu.Unlock()
@@ -452,7 +453,7 @@ func (s *Server) Complete(f library.File) (string, bool) {
 	} else if st, err := os.Stat(s.DownloadsDir()); err == nil {
 		memo = missMemo{dir: s.DownloadsDir(), mtime: st.ModTime(), at: at}
 	}
-	p, ok := s.scanComplete(f)
+	p, ok := s.scanComplete(user, f)
 	if !ok {
 		s.fmu.Lock()
 		if s.miss == nil || len(s.miss) > 4096 {
@@ -468,7 +469,7 @@ func (s *Server) Complete(f library.File) (string, bool) {
 		if s.found == nil || len(s.found) > 4096 {
 			s.found = map[string]string{}
 		}
-		s.found[f.Remote] = p
+		s.found[fk] = p
 		s.fmu.Unlock()
 	}
 	return p, ok
@@ -491,7 +492,7 @@ func (s *Server) foundFolder(f library.File) string {
 }
 
 // scanComplete looks through the downloads folder for the finished file.
-func (s *Server) scanComplete(f library.File) (string, bool) {
+func (s *Server) scanComplete(user string, f library.File) (string, bool) {
 	s.scans.Add(1)
 	parts := remoteParts(f.Remote)
 	if len(parts) < 2 {
@@ -506,7 +507,7 @@ func (s *Server) scanComplete(f library.File) (string, bool) {
 		return "", false
 	}
 	st, err := os.Stat(p)
-	if err != nil || (st.Size() != f.Size && st.Size() != s.realSize(f)) {
+	if err != nil || (st.Size() != f.Size && st.Size() != s.realSize(user, f)) {
 		return "", false
 	}
 	return p, true
@@ -515,15 +516,15 @@ func (s *Server) scanComplete(f library.File) (string, bool) {
 // realSize is the size slskd reported for the file's transfer when it differs
 // from the announced one (a peer may change a file after sharing it); 0 when
 // unknown.
-func (s *Server) realSize(f library.File) int64 {
+func (s *Server) realSize(user string, f library.File) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.real[f.Remote]
+	return s.real[user+"\x00"+f.Remote]
 }
 
 // learnSize remembers the size slskd's record gives for f. A finished, successful
 // transfer's byte count is the most reliable; before that the record's size.
-func (s *Server) learnSize(f library.File, tr slskd.Transfer) {
+func (s *Server) learnSize(user string, f library.File, tr slskd.Transfer) {
 	n := tr.Size
 	if tr.Done() && tr.Succeeded() && tr.BytesTransferred > 0 {
 		n = tr.BytesTransferred
@@ -539,7 +540,7 @@ func (s *Server) learnSize(f library.File, tr slskd.Transfer) {
 	if len(s.real) > 2048 {
 		s.real = map[string]int64{}
 	}
-	s.real[f.Remote] = n
+	s.real[user+"\x00"+f.Remote] = n
 }
 
 // sizeNow is the size the answer for f is sent with: the real size when
@@ -549,9 +550,9 @@ func (s *Server) sizeNow(ctx context.Context, user string, f library.File) int64
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote); err == nil && ok {
-		s.learnSize(src.File, tr)
+		s.learnSize(src.User, src.File, tr)
 	}
-	if n := s.realSize(src.File); n > 0 {
+	if n := s.realSize(src.User, src.File); n > 0 {
 		return n
 	}
 	return f.Size
@@ -867,7 +868,7 @@ func (s *Server) clearDeadFinished(user string, f library.File) {
 	s.mu.Unlock()
 	var done []Source
 	for _, src := range sources {
-		if _, ok := s.Complete(src.File); ok {
+		if _, ok := s.Complete(src.User, src.File); ok {
 			done = append(done, src)
 		}
 	}
@@ -887,7 +888,7 @@ func (s *Server) finished(user string, f library.File) (string, bool) {
 	sources := append([]Source{}, s.state(user, f).sources...)
 	s.mu.Unlock()
 	for _, src := range sources {
-		if p, ok := s.Complete(src.File); ok {
+		if p, ok := s.Complete(src.User, src.File); ok {
 			return p, true
 		}
 	}
@@ -1183,7 +1184,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			found, err := s.rescue(rctx, f)
 			cancel()
 			// A user judged too slow may have begun to deliver meanwhile.
-			_, done := s.Complete(from.File)
+			_, done := s.Complete(from.User, from.File)
 			late := done || s.partialSize(from) > max(sizeBefore, 0)
 			s.mu.Lock()
 			p.rescuing = nil
@@ -1275,7 +1276,7 @@ func (s *Server) cancelAsync(srcs []Source) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, src := range srcs {
-			if _, done := s.Complete(src.File); done {
+			if _, done := s.Complete(src.User, src.File); done {
 				continue
 			}
 			if err := c.Cancel(ctx, src.User, src.File.Remote); err != nil {
@@ -1840,7 +1841,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			cancel()
 			if err == nil && ok {
 				s.note(user, f, src.User, tr.BytesTransferred)
-				s.learnSize(src.File, tr)
+				s.learnSize(src.User, src.File, tr)
 				if tr.Done() && !tr.Succeeded() {
 					why = endedPrefix + tr.State
 				} else if inProgress(tr) {
