@@ -116,3 +116,10 @@ func TestMaxResultsOutOfRangeIsResetAndLogged(t *testing.T) {
 		t.Errorf("a good value is kept silently: %d %q", s.MaxResults, out)
 	}
 }
+
+func TestASlskdUrlWithoutSchemeIsRefusedNamingTheEnvVar(t *testing.T) {
+	_, errs := FromMap(map[string]any{"slskdUrl": "localhost:5030", "slskdApiKey": "k"})
+	if !strings.Contains(errs["/slskdUrl"], "SLSKSOURCE_SLSKD_URL") {
+		t.Errorf("%v", errs)
+	}
+}

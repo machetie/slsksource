@@ -246,3 +246,12 @@ func TestCancelStopsThenRemovesTheNewestTransfer(t *testing.T) {
 		t.Fatalf("unknown transfer: err %v, calls %q", err, calls)
 	}
 }
+
+func TestAWrongApiKeyIsNamedAsSuch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }))
+	defer srv.Close()
+	_, _, err := New(srv.URL, "bad").LoggedIn(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "API key") {
+		t.Errorf("%v", err)
+	}
+}

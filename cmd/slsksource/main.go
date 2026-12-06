@@ -218,6 +218,9 @@ func main() {
 				if !ok {
 					return sdk.OpenStreamResponse{}, fmt.Errorf("unknown release %s", req.StreamID)
 				}
+				if err := badFileIndex(r, req); err != nil {
+					return sdk.OpenStreamResponse{}, err
+				}
 				idx := fileIndex(r, req)
 				if idx < 0 {
 					return sdk.OpenStreamResponse{}, fmt.Errorf("release %s has no such file", req.StreamID)
@@ -316,6 +319,14 @@ func main() {
 }
 
 // fileIndex is the file Ether asked for: by index, by path, or the only one.
+// badFileIndex is a 400 for a file index that names no file of the release.
+func badFileIndex(r library.Release, req sdk.OpenStreamRequest) error {
+	if req.FileIndex != nil && (*req.FileIndex < 0 || *req.FileIndex >= len(r.Files)) {
+		return sdk.NewRouteError(http.StatusBadRequest, "bad_request", fmt.Sprintf("fileIndex %d is not a file of this release (0 to %d)", *req.FileIndex, len(r.Files)-1))
+	}
+	return nil
+}
+
 func fileIndex(r library.Release, req sdk.OpenStreamRequest) int {
 	if req.FileIndex != nil {
 		if *req.FileIndex < len(r.Files) {

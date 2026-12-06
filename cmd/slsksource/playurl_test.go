@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	sdk "github.com/braedonsaunders/ether/sdk/go"
+	"github.com/machetie/slsksource/internal/library"
+)
 
 func TestPlayBaseNeverUsesAWildcardHost(t *testing.T) {
 	cases := []struct {
@@ -23,5 +29,21 @@ func TestPlayBaseNeverUsesAWildcardHost(t *testing.T) {
 		if (err != nil) != c.fail || got != c.want {
 			t.Errorf("%+v: got %q, %v", c, got, err)
 		}
+	}
+}
+
+func TestANegativeOrTooLargeFileIndexIs400(t *testing.T) {
+	r := library.Release{Files: []library.File{{Path: "a"}, {Path: "b"}}}
+	for _, n := range []int{-1, 2, 99} {
+		n := n
+		err := badFileIndex(r, sdk.OpenStreamRequest{FileIndex: &n})
+		var re *sdk.RouteError
+		if !errors.As(err, &re) || re.Status != 400 {
+			t.Errorf("%d: %v", n, err)
+		}
+	}
+	ok := 1
+	if err := badFileIndex(r, sdk.OpenStreamRequest{FileIndex: &ok}); err != nil {
+		t.Error(err)
 	}
 }

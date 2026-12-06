@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -165,6 +166,9 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 	errs := map[string]string{}
 	if s.SlskdAPIKey == "" {
 		errs["/slskdApiKey"] = "Enter an API key from slskd's configuration."
+	}
+	if u, err := url.Parse(s.SlskdURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs["/slskdUrl"] = "Enter the address with http:// or https://, such as http://127.0.0.1:5030 (SLSKSOURCE_SLSKD_URL when set by environment)."
 	}
 	if !filepath.IsAbs(s.DownloadsDir) {
 		errs["/downloadsDir"] = "Enter the full path of the folder."
