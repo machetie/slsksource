@@ -22,6 +22,9 @@ type Process struct {
 	TLSCert  string
 	TLSKey   string
 	StateDir string
+	// PublicURL (SLSKSOURCE_PUBLIC_URL) is the address Ether reaches this
+	// service at, when the listen address names no usable host.
+	PublicURL string
 	// Token (SLSKSOURCE_TOKEN) is a shared secret every /ether/ call must carry
 	// (header X-Ether-Plugin-Credential or query parameter token). Empty: only
 	// loopback callers may change settings.
@@ -51,11 +54,12 @@ type Process struct {
 
 func LoadProcess() Process {
 	return Process{
-		Listen:   env("SLSKSOURCE_LISTEN", "127.0.0.1:7010"),
-		TLSCert:  env("SLSKSOURCE_TLS_CERT", ""),
-		TLSKey:   env("SLSKSOURCE_TLS_KEY", ""),
-		StateDir: env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
-		Token:    env("SLSKSOURCE_TOKEN", ""),
+		Listen:    env("SLSKSOURCE_LISTEN", "127.0.0.1:7010"),
+		TLSCert:   env("SLSKSOURCE_TLS_CERT", ""),
+		TLSKey:    env("SLSKSOURCE_TLS_KEY", ""),
+		StateDir:  env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
+		PublicURL: env("SLSKSOURCE_PUBLIC_URL", ""),
+		Token:     env("SLSKSOURCE_TOKEN", ""),
 
 		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER", 200*time.Millisecond, 10*time.Second),
 		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT", time.Second, time.Minute),

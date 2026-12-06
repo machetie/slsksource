@@ -154,9 +154,12 @@ func main() {
 		return ok, msg, details
 	}
 
-	playBase := "https://" + proc.Listen
-	if proc.TLSCert == "" || proc.TLSKey == "" {
-		playBase = "http://" + proc.Listen
+	useTLS := proc.TLSCert != "" && proc.TLSKey != ""
+	if _, err := playBaseFor(proc.Listen, proc.PublicURL, "x", useTLS); err != nil && proc.PublicURL != "" {
+		log.Fatalf("slsksource: %v", err)
+	}
+	if _, err := playBaseFor(proc.Listen, "", "", useTLS); err != nil && proc.PublicURL == "" {
+		log.Printf("slsksource: WARNING: %v; until then play addresses use the Host of Ether's request", err)
 	}
 
 	plugin := sdk.New(sdk.Definition{
@@ -239,6 +242,10 @@ func main() {
 						log.Printf("slsksource: open %s: %v", req.StreamID, err)
 					}
 				}(file)
+				playBase, err := playBaseFor(proc.Listen, proc.PublicURL, hostOf(c.Headers), useTLS)
+				if err != nil {
+					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusInternalServerError, "misconfigured", err.Error())
+				}
 				return sdk.OpenStreamResponse{URL: fmt.Sprintf("%s/play/%s/%d", playBase, r.ID, idx)}, nil
 			},
 			Health: func(c *sdk.Context) (sdk.HealthResponse, error) {
