@@ -39,6 +39,7 @@ func zlLoop(s *Server, t0 time.Time, until time.Duration, rng string, ctxTo, gap
 
 // B1: a delivered 10000 bytes at 100 ms and stopped for good. kind: "seek", "play", "both".
 func zlDead(t *testing.T, kind string, nsrc2 bool) {
+	t.Parallel()
 	var alts []string
 	if nsrc2 {
 		alts = []string{"b"}
@@ -98,56 +99,59 @@ func TestZLDeadBothTwoSources(t *testing.T) { zlDead(t, "both", true) }
 func TestZLPause(t *testing.T) {
 	for _, pause := range []time.Duration{1000 * time.Millisecond, 2000 * time.Millisecond, 2700 * time.Millisecond} {
 		for _, withSeek := range []bool{false, true} {
-			s, f, clk, down, inc := tsetup(t, "b")
-			s.OpenLimit = 800 * time.Millisecond
-			s.Stall = 3 * time.Second
-			s.RescueWait = time.Second
-			f.dl = func(ctx context.Context, user string, n int) error { return nil }
-			if err := s.Start(context.Background(), "a", zfile); err != nil {
-				t.Fatal(err)
-			}
-			data := zdata(zfile.Size)
-			ziAppend(inc, "a", data[:10000])
-			clk.advance(10 * time.Second)
-			go func() {
-				time.Sleep(100 * time.Millisecond)
-				for i := 1; i < 4; i++ {
-					ziAppend(inc, "a", data[i*10000:(i+1)*10000])
-					time.Sleep(50 * time.Millisecond)
+			t.Run(fmt.Sprintf("%v/seek=%v", pause, withSeek), func(t *testing.T) {
+				t.Parallel()
+				s, f, clk, down, inc := tsetup(t, "b")
+				s.OpenLimit = 800 * time.Millisecond
+				s.Stall = 3 * time.Second
+				s.RescueWait = time.Second
+				f.dl = func(ctx context.Context, user string, n int) error { return nil }
+				if err := s.Start(context.Background(), "a", zfile); err != nil {
+					t.Fatal(err)
 				}
-				time.Sleep(pause)
-				for i := 4; i < 10; i++ {
-					ziAppend(inc, "a", data[i*10000:(i+1)*10000])
-					time.Sleep(50 * time.Millisecond)
-				}
-				os.MkdirAll(filepath.Join(down, "Album"), 0o755)
-				os.Rename(filepath.Join(inc, "a", "Album", "01 Song.flac"), filepath.Join(down, "Album", "01 Song.flac"))
-			}()
-			t0 := time.Now()
-			var mu sync.Mutex
-			var res zlres
-			var wg sync.WaitGroup
-			var st1, n1 int
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ctx, c := context.WithTimeout(context.Background(), 9*time.Second)
-				defer c()
-				st1, n1 = zhplay(s, ctx, "a", "")
-			}()
-			if withSeek {
+				data := zdata(zfile.Size)
+				ziAppend(inc, "a", data[:10000])
+				clk.advance(10 * time.Second)
+				go func() {
+					time.Sleep(100 * time.Millisecond)
+					for i := 1; i < 4; i++ {
+						ziAppend(inc, "a", data[i*10000:(i+1)*10000])
+						time.Sleep(50 * time.Millisecond)
+					}
+					time.Sleep(pause)
+					for i := 4; i < 10; i++ {
+						ziAppend(inc, "a", data[i*10000:(i+1)*10000])
+						time.Sleep(50 * time.Millisecond)
+					}
+					os.MkdirAll(filepath.Join(down, "Album"), 0o755)
+					os.Rename(filepath.Join(inc, "a", "Album", "01 Song.flac"), filepath.Join(down, "Album", "01 Song.flac"))
+				}()
+				t0 := time.Now()
+				var mu sync.Mutex
+				var res zlres
+				var wg sync.WaitGroup
+				var st1, n1 int
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					zlLoop(s, t0, 5*time.Second, "bytes=99000-", 5*time.Second, 170*time.Millisecond, "seek", &res, &mu)
+					ctx, c := context.WithTimeout(context.Background(), 9*time.Second)
+					defer c()
+					st1, n1 = zhplay(s, ctx, "a", "")
 				}()
-			}
-			wg.Wait()
-			fail, bad, cool, _, _ := zfstate(s, "a")
-			t.Logf("pause %v seek=%v: play %d/%d failures=%d bad=%v cool=%v a=%d b=%d", pause, withSeek, st1, n1, fail, bad, cool, f.n("a"), f.n("b"))
-			if st1 != 200 || n1 != int(zfile.Size) || len(bad) > 0 || f.n("b") > 0 || f.n("a") > 1 {
-				t.Errorf("pause %v seek=%v: playback cut or user blamed", pause, withSeek)
-			}
+				if withSeek {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						zlLoop(s, t0, 5*time.Second, "bytes=99000-", 5*time.Second, 170*time.Millisecond, "seek", &res, &mu)
+					}()
+				}
+				wg.Wait()
+				fail, bad, cool, _, _ := zfstate(s, "a")
+				t.Logf("pause %v seek=%v: play %d/%d failures=%d bad=%v cool=%v a=%d b=%d", pause, withSeek, st1, n1, fail, bad, cool, f.n("a"), f.n("b"))
+				if st1 != 200 || n1 != int(zfile.Size) || len(bad) > 0 || f.n("b") > 0 || f.n("a") > 1 {
+					t.Errorf("pause %v seek=%v: playback cut or user blamed", pause, withSeek)
+				}
+			})
 		}
 	}
 }
@@ -155,6 +159,7 @@ func TestZLPause(t *testing.T) {
 // B3: pass 2 after a user died: a delivered 10000 and died; judged; cool-down over; asked again; this time it
 // starts to deliver (the rest) only after `queue`. A player from 0 and a seeker. Does the seeker cut the play?
 func TestZLSecondPassSeekerJudgesAtOpenLimit(t *testing.T) {
+	t.Parallel()
 	s, f, clk, down, inc := tsetup(t)
 	s.OpenLimit = 800 * time.Millisecond
 	s.Stall = 3 * time.Second
@@ -221,6 +226,7 @@ func TestZLSecondPassSeekerJudgesAtOpenLimit(t *testing.T) {
 
 // B4: the partial shrinks (restart from zero) and regrows slowly.
 func TestZLShrink(t *testing.T) {
+	t.Parallel()
 	s, f, clk, down, inc := tsetup(t)
 	s.OpenLimit = 800 * time.Millisecond
 	s.Stall = 3 * time.Second
@@ -268,6 +274,7 @@ func TestZLShrink(t *testing.T) {
 
 // B5: requests far apart: R1 sees the file at 1000 bytes; user keeps delivering until 2 s and dies; R2 comes at 4 s.
 func TestZLRareRequests(t *testing.T) {
+	t.Parallel()
 	s, f, clk, _, inc := tsetup(t)
 	s.OpenLimit = 800 * time.Millisecond
 	s.Stall = 3 * time.Second
@@ -329,6 +336,7 @@ func TestZLFinishedWhileSeeking(t *testing.T) {
 
 // B7: a stale partial for BOTH sources (so sizeUser flips at each first sight); only seeking requests. Judged?
 func TestZLSizeUserSwitch(t *testing.T) {
+	t.Parallel()
 	s, f, clk, _, inc := tsetup(t, "b")
 	s.OpenLimit = 800 * time.Millisecond
 	s.Stall = 3 * time.Second
@@ -364,22 +372,25 @@ var _ = library.File{}
 // request's stall rule. Is a ever judged?
 func TestZLShortLivedPlayersNeverJudge(t *testing.T) {
 	for _, life := range []time.Duration{1500 * time.Millisecond, 2500 * time.Millisecond} {
-		s, f, clk, _, inc := tsetup(t)
-		s.OpenLimit = 800 * time.Millisecond
-		s.Stall = 3 * time.Second
-		if err := s.Start(context.Background(), "a", zfile); err != nil {
-			t.Fatal(err)
-		}
-		ziAppend(inc, "a", zdata(10000))
-		clk.advance(10 * time.Second)
-		t0 := time.Now()
-		var mu sync.Mutex
-		var res zlres
-		zlLoop(s, t0, 13*time.Second, "", life, 170*time.Millisecond, "play", &res, &mu)
-		fail, bad, cool, _, _ := zfstate(s, "a")
-		t.Logf("life %v: after 13 s (last growth at 0, Stall 3 s): judgedAt=%v failures=%d bad=%v cool=%v a=%d", life, res.judgedAt, fail, bad, cool, f.n("a"))
-		if fail == 0 {
-			t.Errorf("life %v: dead user never judged in 13 s (4 x Stall) while requests kept arriving", life)
-		}
+		t.Run(life.String(), func(t *testing.T) {
+			t.Parallel()
+			s, f, clk, _, inc := tsetup(t)
+			s.OpenLimit = 800 * time.Millisecond
+			s.Stall = 3 * time.Second
+			if err := s.Start(context.Background(), "a", zfile); err != nil {
+				t.Fatal(err)
+			}
+			ziAppend(inc, "a", zdata(10000))
+			clk.advance(10 * time.Second)
+			t0 := time.Now()
+			var mu sync.Mutex
+			var res zlres
+			zlLoop(s, t0, 13*time.Second, "", life, 170*time.Millisecond, "play", &res, &mu)
+			fail, bad, cool, _, _ := zfstate(s, "a")
+			t.Logf("life %v: after 13 s (last growth at 0, Stall 3 s): judgedAt=%v failures=%d bad=%v cool=%v a=%d", life, res.judgedAt, fail, bad, cool, f.n("a"))
+			if fail == 0 {
+				t.Errorf("life %v: dead user never judged in 13 s (4 x Stall) while requests kept arriving", life)
+			}
+		})
 	}
 }

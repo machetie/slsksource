@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,67 +29,71 @@ func zfstate(s *Server, user string) (fail int, bad []string, cooling bool, star
 // Nobody is listening: no cool-down may result (the next request ends the pass).
 func TestZFCancelBoth(t *testing.T) {
 	for _, order := range []string{"rescuerFirst", "waiterFirst", "together"} {
-		badRuns, coolRuns := 0, 0
-		const N = 300
-		for i := 0; i < N; i++ {
-			s, f, _, _, _ := tsetup(t)
-			s.RescueWait = 3 * time.Second
-			s.Rescue = func(ctx context.Context, file library.File) ([]Source, error) {
-				<-ctx.Done()
-				return nil, ctx.Err()
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			badRuns, coolRuns := 0, 0
+			const N = 300
+			for i := 0; i < N; i++ {
+				s, f, _, _, _ := tsetup(t)
+				s.RescueWait = 3 * time.Second
+				s.Rescue = func(ctx context.Context, file library.File) ([]Source, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				f.dl = func(ctx context.Context, user string, n int) error { return nil }
+				if err := s.Start(context.Background(), "a", zfile); err != nil {
+					t.Fatal(err)
+				}
+				a := Source{User: "a", File: zfile}
+				c1, cancel1 := context.WithCancel(context.Background())
+				c2, cancel2 := context.WithCancel(context.Background())
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); s.next(c1, "a", zfile, a, "nothing arrived in 9s") }()
+				time.Sleep(10 * time.Millisecond)
+				go func() { defer wg.Done(); s.next(c2, "a", zfile, a, "nothing arrived in 9s") }()
+				time.Sleep(10 * time.Millisecond)
+				switch order {
+				case "rescuerFirst":
+					cancel1()
+					cancel2()
+				case "waiterFirst":
+					cancel2()
+					cancel1()
+				default:
+					var w2 sync.WaitGroup
+					w2.Add(2)
+					go func() { defer w2.Done(); cancel1() }()
+					go func() { defer w2.Done(); cancel2() }()
+					w2.Wait()
+				}
+				wg.Wait()
+				fail, bad, cool, _, _ := zfstate(s, "a")
+				if len(bad) > 0 {
+					badRuns++
+				}
+				if fail > 0 || cool {
+					coolRuns++
+				}
 			}
-			f.dl = func(ctx context.Context, user string, n int) error { return nil }
-			if err := s.Start(context.Background(), "a", zfile); err != nil {
-				t.Fatal(err)
+			t.Logf("%s: of %d runs, bad mark left %d, cool-down started %d (nobody was listening)", order, N, badRuns, coolRuns)
+			// The user did fail before either request was cancelled, so the bad
+			// mark stands in every run: a failure is a fact, whoever listens.
+			if badRuns != N {
+				t.Errorf("%s: the failed user's mark was dropped in %d of %d runs", order, N-badRuns, N)
 			}
-			a := Source{User: "a", File: zfile}
-			c1, cancel1 := context.WithCancel(context.Background())
-			c2, cancel2 := context.WithCancel(context.Background())
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() { defer wg.Done(); s.next(c1, "a", zfile, a, "nothing arrived in 9s") }()
-			time.Sleep(10 * time.Millisecond)
-			go func() { defer wg.Done(); s.next(c2, "a", zfile, a, "nothing arrived in 9s") }()
-			time.Sleep(10 * time.Millisecond)
-			switch order {
-			case "rescuerFirst":
-				cancel1()
-				cancel2()
-			case "waiterFirst":
-				cancel2()
-				cancel1()
-			default:
-				var w2 sync.WaitGroup
-				w2.Add(2)
-				go func() { defer w2.Done(); cancel1() }()
-				go func() { defer w2.Done(); cancel2() }()
-				w2.Wait()
+			// A request that has left ends no pass. Cancelled at the very same
+			// instant, the waiter may still have been listening when it decided.
+			if coolRuns > 0 && order != "together" {
+				t.Errorf("%s: cancelled requests started a cool-down in %d of %d runs", order, coolRuns, N)
 			}
-			wg.Wait()
-			fail, bad, cool, _, _ := zfstate(s, "a")
-			if len(bad) > 0 {
-				badRuns++
-			}
-			if fail > 0 || cool {
-				coolRuns++
-			}
-		}
-		t.Logf("%s: of %d runs, bad mark left %d, cool-down started %d (nobody was listening)", order, N, badRuns, coolRuns)
-		// The user did fail before either request was cancelled, so the bad
-		// mark stands in every run: a failure is a fact, whoever listens.
-		if badRuns != N {
-			t.Errorf("%s: the failed user's mark was dropped in %d of %d runs", order, N-badRuns, N)
-		}
-		// A request that has left ends no pass. Cancelled at the very same
-		// instant, the waiter may still have been listening when it decided.
-		if coolRuns > 0 && order != "together" {
-			t.Errorf("%s: cancelled requests started a cool-down in %d of %d runs", order, coolRuns, N)
-		}
+		})
 	}
 }
 
 // F2: a rescuer cancelled while a live waiter (not cancelled) waits: exactly one failure, and the found user is asked once.
 func TestZFRescuerCancelledLiveWaiter(t *testing.T) {
+	t.Parallel()
 	for _, finds := range []bool{false, true} {
 		for i := 0; i < 50; i++ {
 			s, f, _, _, _ := tsetup(t)
@@ -216,9 +221,9 @@ func TestZFUnsureDelivering(t *testing.T) {
 	f.dl = func(ctx context.Context, user string, n int) error { return zfcut() }
 	s.Start(context.Background(), "a", zfile) // cut: unsure
 	f.dl = nil
-	moved := false
+	var moved atomic.Bool
 	f.tr = func(u string) (slskd.Transfer, bool, error) {
-		if moved {
+		if moved.Load() {
 			return slskd.Transfer{}, false, nil
 		}
 		return slskd.Transfer{State: "InProgress", BytesTransferred: 1000}, true, nil
@@ -226,7 +231,7 @@ func TestZFUnsureDelivering(t *testing.T) {
 	go func() {
 		time.Sleep(300 * time.Millisecond)
 		tdeliver(inc, down, "a", zfile.Size, 30*time.Millisecond)
-		moved = true
+		moved.Store(true)
 	}()
 	go func() {
 		for i := 0; i < 100; i++ {

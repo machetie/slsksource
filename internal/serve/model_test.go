@@ -100,6 +100,7 @@ func (d *modelDaemon) Transfer(ctx context.Context, user, filename string) (slsk
 // sources all fail through many rounds of concurrent requests, some cancelled
 // part-way, with the clock jumping between rounds.
 func TestNoUserIsAskedTwiceInAPassNorWhileTheFileCools(t *testing.T) {
+	t.Parallel()
 	seeds := 40
 	if testing.Short() {
 		seeds = 10

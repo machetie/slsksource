@@ -212,6 +212,7 @@ func TestZDCancelledAskStrands(t *testing.T) {
 
 // F5: a request cancelled while waiting for another's rescue, as the rescue ends and the new source is asked.
 func TestZDRescueWaiterCancelRace(t *testing.T) {
+	t.Parallel()
 	double := 0
 	const runs = 400
 	for i := 0; i < runs; i++ {
