@@ -44,15 +44,6 @@ type Release struct {
 	score float64
 }
 
-func (r *Release) has(remote string) bool {
-	for _, f := range r.Files {
-		if f.Remote == remote {
-			return true
-		}
-	}
-	return false
-}
-
 var (
 	// .m4a counts as lossy: ALAC cannot be told from AAC by name.
 	audioExt = map[string]bool{".flac": true, ".mp3": true, ".m4a": true, ".aac": true, ".ogg": true, ".opus": true, ".wav": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true, ".alac": true, ".dsf": true, ".dff": true, ".tta": true, ".tak": true}
@@ -91,12 +82,6 @@ type Options struct {
 	// Limit is the most releases returned (0: all).
 	Limit int
 	Now   time.Time
-}
-
-// Group builds releases from search responses, best first, at most limit.
-// With losslessOnly, releases without a lossless file are left out.
-func Group(responses []slskd.Response, losslessOnly bool, limit int, now time.Time) []Release {
-	return Build(responses, Options{LosslessOnly: losslessOnly, Limit: limit, Now: now})
 }
 
 // item is one audio file while its folder is being worked out.

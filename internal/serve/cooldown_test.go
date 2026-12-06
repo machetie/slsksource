@@ -477,7 +477,8 @@ func TestParseRange(t *testing.T) {
 		if kind != c.kind || (kind == rangePartial && (st != c.start || en != c.end)) {
 			t.Errorf("%q size %d: got %d-%d kind %d, want %d-%d kind %d", c.h, c.size, st, en, kind, c.start, c.end, c.kind)
 		}
-		st, en, ok := parseRange(c.h, c.size)
+		st, en, pk := rangeFor(c.h, c.size)
+		ok := pk == rangePartial
 		if ok != (c.kind == rangePartial) {
 			t.Errorf("parseRange %q size %d: ok %v", c.h, c.size, ok)
 		}
@@ -488,7 +489,7 @@ func TestParseRange(t *testing.T) {
 	// Whatever the header, an accepted range lies inside the file.
 	for size := int64(0); size < 6; size++ {
 		for _, h := range []string{"bytes=-1", "bytes=-5", "bytes=0-", "bytes=0-0", "bytes=3-", "bytes=1-100", "bytes=-0"} {
-			if st, en, ok := parseRange(h, size); ok && !(0 <= st && st <= en && en < size) {
+			if st, en, k := rangeFor(h, size); k == rangePartial && !(0 <= st && st <= en && en < size) {
 				t.Errorf("%q size %d: %d-%d", h, size, st, en)
 			}
 		}

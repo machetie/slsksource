@@ -235,12 +235,6 @@ func (s *Store) Get(id string) (Release, bool) {
 	return e.rel, true
 }
 
-func (s *Store) Len() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.byID)
-}
-
 // Copy is one user's copy of a file.
 type Copy struct {
 	User string

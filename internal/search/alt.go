@@ -271,17 +271,6 @@ func init() {
 	}
 }
 
-func hasAny(ws []string, any ...string) bool {
-	for _, w := range ws {
-		for _, a := range any {
-			if w == a {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // bracketNote is the note a bracket's words make, and whether it names a
 // version at all.
 func bracketNote(ws []string) (string, bool) {
@@ -990,27 +979,6 @@ func namesArtist(name string) bool {
 	return !strings.ContainsAny(name, " \t") && strings.Contains(name, "_") && strings.Contains(name, "-")
 }
 
-// SameSong is whether the remote file cand (length in seconds, 0 unknown) is
-// another copy of the song in f, whatever its format or size. The names must
-// say the same words; one may leave out words the other has only when those
-// are said by its own folders (an artist named in the folder and not in the
-// file). A word such as "live" or "remix" that only one of them carries
-// therefore makes them different songs. Lengths that are both known must
-// agree within a few seconds.
-func SameSong(f library.File, cand string, length int) bool {
-	return SameSongBy(artistsOf(f), f, cand, length)
-}
-
-// SameSongBy is SameSong for a caller that knows the artist (see
-// ReleaseArtists). The artist rule holds always, for a bare title and for an
-// "Artist - Title" name alike: cand must name one of the artists as a whole
-// phrase, in one of its folders or in its file name outside the title. With
-// no artist known there is no safe other copy, and nothing is the same song.
-func SameSongBy(artists []string, f library.File, cand string, length int) bool {
-	p := prepare(artists, f)
-	return p != nil && p.same(cand, length)
-}
-
 func (p *prepared) same(cand string, length int) bool {
 	f := p.f
 	if !library.Audio(remoteExt(cand)) {
@@ -1056,22 +1024,6 @@ func (p *prepared) same(cand string, length int) bool {
 	return covered(p.want, have, remoteDir(cand)) && coveredBy(have, p.wantSet, p.dirWord)
 }
 
-// Alternates returns other copies of the song in f: any user, any format, any
-// size, best first (a free upload slot, the same format, the faster upload),
-// one per user and none from a user skip names. It reuses the answers of a
-// search FindFile made for f a moment ago; otherwise it runs one search, paid
-// from the same budget as every other.
-//
-// The artist is read from f alone (see artistsOf); with none there are no
-// alternates.
-func (s *Searcher) Alternates(ctx context.Context, f library.File, skip func(user string) bool) ([]library.Copy, error) {
-	got, err := s.alternates(ctx, artistsOf(f), f, skip)
-	if errors.Is(err, ErrNoQuery) {
-		return nil, nil
-	}
-	return got, err
-}
-
 // ErrNoQuery is the failure of AlternatesStrict when the file names nothing
 // to search for: no search ran, so "no other copy" is not known.
 var ErrNoQuery = errors.New("nothing to search for: no usable artist or title")
@@ -1080,19 +1032,6 @@ var ErrNoQuery = errors.New("nothing to search for: no usable artist or title")
 // to search for is ErrNoQuery instead of an empty answer.
 func (s *Searcher) AlternatesStrict(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
 	return s.alternatesOf(ctx, release, f, skip)
-}
-
-// AlternatesOf is Alternates for a file of the release called release (the
-// library's name for it, "Artist - Album [FLAC]"): the artist is the one the
-// name gives (see ReleaseArtists). When the name gives none ("Adele [FLAC]",
-// "Rock - Album") it is the one f's own path names; with none either there
-// are no alternates and no search is made.
-func (s *Searcher) AlternatesOf(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
-	got, err := s.alternatesOf(ctx, release, f, skip)
-	if errors.Is(err, ErrNoQuery) {
-		return nil, nil
-	}
-	return got, err
 }
 
 func (s *Searcher) alternatesOf(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error) {
