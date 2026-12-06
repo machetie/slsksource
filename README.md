@@ -104,6 +104,7 @@ The Docker route shares nothing on Soulseek: `docker-compose.yml` lists no share
 | Searches find nothing | A rare album, or the search budget is used up, or slskd is not logged in | Try a more common album. Wait a few minutes. Check the health line above. |
 | The first play is slow | A search takes about 5 to 6 seconds, and a slow peer takes up to 20 seconds to start sending | Wait. SlskSource asks a second peer when the first stays silent. Slow starts are normal on Soulseek. |
 | The script says settings from a saved file win | `settings.json` in the state folder holds old settings | Delete `/var/lib/slsksource/settings.json` and restart the service. |
+| You changed `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_SLSKD_URL` or `SLSKSOURCE_DOWNLOADS_DIR` (or the docker `.env`) and Health still shows the old values | Once settings were saved through Ether (`/ether/configure`), the saved `settings.json` in the state folder wins over environment variables, which are read only when no valid file exists | Delete `/var/lib/slsksource/settings.json` (or `settings.json` in `SLSKSOURCE_STATE_DIR`) and restart the service, then set the options again in Ether. |
 
 ## Sharing
 
