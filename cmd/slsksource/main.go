@@ -45,6 +45,17 @@ var enJSON []byte
 var iconSVG []byte
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		var v struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(manifestJSON, &v); err != nil {
+			fmt.Fprintf(os.Stderr, "slsksource: manifest: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("slsksource " + v.Version)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
