@@ -4,6 +4,43 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## 0.2.0 (unreleased)
+
+- `slsksource --version` prints the version and exits without starting the server.
+- CI (`go vet`, `go test`) on pull requests and pushes to `main`; a release workflow builds static linux amd64 and arm64
+  binaries with a sha256 file when a tag `v*` is pushed.
+- Fixes found in a bug hunt:
+  - A finished file whose size differs from the size announced in the search is used and sent whole, instead of failing the play (911ea56).
+  - A substitute copy chosen by the fallback is kept for 5 minutes and gives way to the finished file; seeking needs a copy of the same size (789802d).
+  - Play links use `SLSKSOURCE_PUBLIC_URL` when set, else the listen address, else the Host the request used for a wildcard listen; they never contain `0.0.0.0` (ca84284).
+  - A corrupt `releases.json` is kept as `releases.json.corrupt-<time>` and logged as an ERROR, instead of being silently dropped (172050a).
+  - A wrong slskd API key and a slskd URL without `http://` give clear messages; a bad `fileIndex` answers 400 (d9f6360).
+  - The lookup of a finished file remembers the path it found and rescans at most every 2 s while a partial file is arriving (8e51bc4).
+  - The learned real size and the cached finished path are kept per user and path, so two peers sharing a file name no longer mix (9d0c7be).
+  - The cached finished file is re-checked with Lstat, so a symlink swapped in afterwards is not served (f48e67a).
+  - Play links prefer the request's Host header; `X-Forwarded-Host` is accepted only as a plain host[:port] (698863d).
+- A file counts as a finished download only when its size is above 0 and equals a known expected size; an empty
+  file created before it is filled no longer ends a play in 502.
+- `/ether/open/{id}` without a file on a multi-file release answers 400, not 500.
+- `scripts/setup.sh` passes the slskd key and the token to curl on stdin (not visible in `ps`), `--uninstall` removes the
+  service user and state folder only if the script created them, and a foreign unit file is kept as `.bak`.
+- docker-compose pins slskd to 0.26.2.
+- Known limitation: a file that is created in place and grows without its folder's modification time changing is not
+  found until the folder changes (a remembered miss is trusted for an unchanged folder).
+- Known limitations: an old partial file is still served before the new download has delivered data (unchanged from 0.1.0).
+- Setup script `scripts/setup.sh`, Dockerfile, docker-compose and `.env.example` for friends; README rewritten.
+- Changes listed below under the former "Unreleased" heading.
+
+## Former Unreleased (branch `fix/no-data-peers`)
+
+- A peer that took a download and sent nothing is remembered per peer and file for 10 minutes; the cool-down answers
+  only when every source of the file is dead, so an untried alternate is never blocked by it.
+- One total budget per press (`SLSKSOURCE_PRESS_BUDGET`, 20 s): copies, rescue searches and finds draw on it, until the first byte is sent; after that, and for reads from the middle of the file, it no longer
+  applies and a failing source recovers as before. With the budget spent a copy is skipped ("no time left for
+  another copy"), not started with a sliver of time.
+- `/ether/open` answers 410 `gone` when every source is dead and a search found no other copy (Ether then asks
+  another source in the same press); `/play` and transient states stay 502.
+
 ## c254b79 (2026-12-02; live since 2026-12-03)
 
 - Alternate peers are tried side by side: when the source in use has sent nothing 3 s

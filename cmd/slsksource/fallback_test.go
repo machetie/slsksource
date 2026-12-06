@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/braedonsaunders/ether/sdk/go"
 	"github.com/machetie/slsksource/internal/library"
+	"github.com/machetie/slsksource/internal/search"
 )
 
 type fakePlayer struct {
@@ -25,6 +27,14 @@ type fakePlayer struct {
 	users    map[string][]string
 	attempts []string
 	delay    time.Duration
+	// done lists users whose copy of the file is complete on disk.
+	done map[string]bool
+}
+
+func (p *fakePlayer) Finished(user string, f library.File) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.done[user]
 }
 
 func (p *fakePlayer) Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (bool, error) {
@@ -102,7 +112,7 @@ func (fd *finder) find(ctx context.Context, release string, f library.File, skip
 func (fd *finder) n() int { fd.mu.Lock(); defer fd.mu.Unlock(); return fd.calls }
 
 func copyOf(user string) library.Copy {
-	return library.Copy{User: user, File: library.File{Path: "Song.mp3", Remote: `x\` + user + `.mp3`, Size: 10}}
+	return library.Copy{User: user, File: library.File{Path: "Song.mp3", Remote: `x\` + user + `.mp3`, Size: 100}}
 }
 
 var orig = library.File{Path: "Song.flac", Remote: `x\Song.flac`, Size: 100}
@@ -671,5 +681,90 @@ func TestFallbackTellsTheSearchTheRelease(t *testing.T) {
 	defer fd.mu.Unlock()
 	if fd.release != testRelease {
 		t.Errorf("release %q", fd.release)
+	}
+}
+
+func TestOpenAnswers410WhenEveryPeerIsDead(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{})
+	do(fb, "", false) // the play looks for another copy and learns there is none
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusGone || re.Code != "gone" {
+		t.Fatalf("want a 410 gone route error, got %v", err)
+	}
+}
+
+func TestOpenAnswers200WhenAnAlternateIsAlive(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{"bob": true}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{copies: []library.Copy{copyOf("bob")}})
+	// Cooling but nothing is known yet: a rescue or fallback search could still help.
+	if _, _, err := fb.OpenRefusal("alice", orig); err != nil {
+		t.Fatalf("a file that may still be rescued is not gone: %v", err)
+	}
+	do(fb, "", false) // moves to bob
+	u, _, err := fb.OpenRefusal("alice", orig)
+	if err != nil || u != "bob" {
+		t.Fatalf("alternate alive: %s %v", u, err)
+	}
+}
+
+// Slskd's transient states are not a cool-down: they stay what they were.
+func TestOpenIsNotGoneWhenOnlyTransient(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, transient: map[string]bool{"alice": true}}
+	fb := newFB(p, &finder{})
+	do(fb, "", false)
+	if _, _, err := fb.OpenRefusal("alice", orig); err != nil {
+		t.Fatalf("a transient failure must not be 410: %v", err)
+	}
+}
+
+// A search that failed is believed only briefly and says nothing about the
+// file: open stays 502, never a refusal Ether would remember.
+func TestOpenStays502WhenTheSearchFailed(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{err: errors.New("slskd busy")})
+	do(fb, "", false)
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusBadGateway {
+		t.Fatalf("want 502, got %v", err)
+	}
+}
+
+// softPlayer says the cool-down followed a refusal by slskd itself.
+type softPlayer struct {
+	*fakePlayer
+	soft bool
+}
+
+func (s softPlayer) CoolingSoft(user string, f library.File) bool { return s.soft }
+
+// A pass that failed on slskd's own trouble (HTTP 5xx) is not proof of "gone".
+func TestOpenStays502WhenSlskdRefusedTheRequest(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := &fallback{player: softPlayer{p, true}, find: (&finder{}).find}
+	do(fb, "", false)
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusBadGateway {
+		t.Fatalf("want 502, got %v", err)
+	}
+	fb = &fallback{player: softPlayer{p, false}, find: (&finder{}).find}
+	do(fb, "", false)
+	if _, _, err := fb.OpenRefusal("alice", orig); !errors.As(err, &re) || re.Status != http.StatusGone {
+		t.Fatalf("want 410 when the peers are dead, got %v", err)
+	}
+}
+
+// A file with nothing to search for ran no search: not "no other copy".
+func TestOpenStays502WhenNothingCouldBeSearched(t *testing.T) {
+	p := &fakePlayer{works: map[string]bool{}, cooling: map[string]string{"alice": "refused"}}
+	fb := newFB(p, &finder{err: search.ErrNoQuery})
+	do(fb, "", false)
+	_, _, err := fb.OpenRefusal("alice", orig)
+	var re *sdk.RouteError
+	if !errors.As(err, &re) || re.Status != http.StatusBadGateway {
+		t.Fatalf("want 502, got %v", err)
 	}
 }

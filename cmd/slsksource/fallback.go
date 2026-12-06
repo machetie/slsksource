@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"path"
@@ -9,7 +10,9 @@ import (
 	"sync"
 	"time"
 
+	sdk "github.com/braedonsaunders/ether/sdk/go"
 	"github.com/machetie/slsksource/internal/library"
+	"github.com/machetie/slsksource/internal/serve"
 )
 
 // A song must play. When the file Ether asked for cannot be had (its
@@ -35,6 +38,29 @@ type songPlayer interface {
 	Users(user string, f library.File) []string
 }
 
+// deadChecker is what serve.Server offers beyond songPlayer: whether a user's
+// copy of a file is remembered as sending nothing.
+type deadChecker interface {
+	Dead(user string, f library.File) bool
+}
+
+// finishedChecker is what serve.Server offers for "the file itself is complete
+// on disk".
+type finishedChecker interface {
+	Finished(user string, f library.File) bool
+}
+
+// budgeter is what serve.Server offers for the press's total time budget (see
+// serve/budget.go). A player without it is not bounded by one.
+type softChecker interface {
+	CoolingSoft(user string, f library.File) bool
+}
+
+type budgeter interface {
+	PressBudget() time.Duration
+	SearchTime(ctx context.Context, want time.Duration) (time.Duration, bool)
+}
+
 type fallback struct {
 	player songPlayer
 	// find lists other copies of the song in f, a file of the release named
@@ -50,6 +76,10 @@ type fallback struct {
 const (
 	// subKeep is how long a chosen copy stands in for a file.
 	subKeep = 6 * time.Hour
+	// subPin is how long a chosen copy answers for the file before the file
+	// itself is tried again: a failure may have been passing (a queued or
+	// slow peer), and a substitute may be of a lower format.
+	subPin = 5 * time.Minute
 	// subNone is how long "there is no other copy" is believed.
 	subNone = 2 * time.Minute
 	// subTries is how many other copies one request may move through.
@@ -160,7 +190,16 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 	}
 	// The search is not the listener's to cut short: what it finds serves
 	// the next request too.
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subFind)
+	findFor := subFind
+	if b, ok := fb.player.(budgeter); ok {
+		d, fits := b.SearchTime(ctx, subFind)
+		if !fits {
+			log.Printf("slsksource: %s: no time left for another copy; no search", path.Base(f.Path))
+			return "", library.File{}, false
+		}
+		findFor = d
+	}
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), findFor)
 	copies, err := fb.find(fctx, release, f, func(u string) bool { return skip[u] })
 	cancel()
 	fb.mu.Lock()
@@ -177,7 +216,21 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 		log.Printf("slsksource: %s: no other copy of the song was found", path.Base(f.Path))
 		return "", library.File{}, false
 	}
-	c := copies[0]
+	// A copy remembered as sending nothing for that very file is not chosen;
+	// the same peer's other files are not affected.
+	var live []library.Copy
+	for _, c := range copies {
+		if dc, ok := fb.player.(deadChecker); ok && dc.Dead(c.User, c.File) {
+			continue
+		}
+		live = append(live, c)
+	}
+	if len(live) == 0 {
+		e.none, e.noneT = fb.clock(), subNone
+		log.Printf("slsksource: %s: every other copy of the song is known to send nothing", path.Base(f.Path))
+		return "", library.File{}, false
+	}
+	c := live[0]
 	e.user, e.file = c.User, c.File
 	e.switched, e.replaced = fb.clock(), e.sent
 	e.none = time.Time{} // an earlier "none" says nothing of the copies after this one
@@ -189,9 +242,14 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 // settled is the copy that answers for f now, after going back to the file
 // itself when the copy that stood in has failed too and the file may be had
 // again.
-func (fb *fallback) settled(user string, f library.File) (string, library.File) {
+func (fb *fallback) settled(user string, f library.File, mayMove bool) (string, library.File) {
 	cu, cf := fb.current(user, f)
 	if cu != user || cf.Remote != f.Remote {
+		if mayMove && fb.pinOver(user, f) {
+			// The file itself arrived whole, or the substitute has stood in
+			// long enough: ask for the file itself again.
+			return fb.release(user, f)
+		}
 		if _, dead := fb.player.Cooling(cu, cf); dead {
 			if _, still := fb.player.Cooling(user, f); !still {
 				return fb.back(user, f, cu, cf)
@@ -199,6 +257,34 @@ func (fb *fallback) settled(user string, f library.File) (string, library.File) 
 		}
 	}
 	return cu, cf
+}
+
+// pinOver is whether the substitute for f should stop standing in: the file
+// is complete on disk, or the pin has run out.
+func (fb *fallback) pinOver(user string, f library.File) bool {
+	if fc, ok := fb.player.(finishedChecker); ok && fc.Finished(user, f) {
+		return true
+	}
+	e := fb.entry(user, f)
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	return !e.switched.IsZero() && fb.clock().Sub(e.switched) >= subPin
+}
+
+// release makes f answer for itself again and forgets the failures that led
+// to the substitute (unlike back, which keeps the dead copy as tried).
+func (fb *fallback) release(user string, f library.File) (string, library.File) {
+	e := fb.entry(user, f)
+	if !e.mu.TryLock() {
+		return fb.current(user, f)
+	}
+	defer e.mu.Unlock()
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	e.user, e.file = "", library.File{}
+	e.tried = map[string]bool{user: true}
+	e.none, e.switched, e.replaced = time.Time{}, time.Time{}, time.Time{}
+	return user, f
 }
 
 // back makes f answer for itself again, if the entry still names the dead
@@ -287,11 +373,28 @@ func fromStart(r *http.Request) bool {
 // Play answers a request for f, with another copy of the song when f itself
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release string, f library.File) {
-	cu, cf := fb.settled(user, f)
+	cu, cf := fb.settled(user, f, fromStart(r))
 	if !fromStart(r) && fb.held(user, f) {
 		http.Error(w, "the song has just moved to another copy; start it again from the first byte", http.StatusBadGateway)
 		return
 	}
+	if !fromStart(r) && cf.Size != f.Size && (cu != user || cf.Remote != f.Remote) {
+		// Ether seeks by the size it was told. A substitute of another size
+		// cannot answer that: the file itself is used, else the request fails.
+		if _, cooling := fb.player.Cooling(user, f); cooling {
+			http.Error(w, "the song is playing from another copy of a different size; start it again from the first byte", http.StatusBadGateway)
+			return
+		}
+		cu, cf = user, f
+	}
+	// One budget for the whole press: every copy and every search draws on it.
+	ctx := r.Context()
+	if b, ok := fb.player.(budgeter); ok && fromStart(r) {
+		// Only a press from byte 0 has a budget; a read from the middle of
+		// the file waits as it always did.
+		ctx = serve.WithBudget(ctx, b.PressBudget())
+	}
+	r = r.WithContext(ctx)
 	for n := 0; ; n++ {
 		answered, err := fb.player.Attempt(&sentWriter{ResponseWriter: w, fb: fb, e: fb.entry(user, f)}, r, cu, cf)
 		if answered {
@@ -304,7 +407,7 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		nu, nf, ok := fb.next(r.Context(), user, release, f, cu, cf)
+		nu, nf, ok := fb.next(ctx, user, release, f, cu, cf)
 		if !ok {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
@@ -317,7 +420,7 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 // is cooling and no other can take its place. Otherwise the copy to start is
 // returned.
 func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf library.File, reason string, unavailable bool) {
-	cu, cf = fb.settled(user, f)
+	cu, cf = fb.settled(user, f, true)
 	reason, cooling := fb.player.Cooling(cu, cf)
 	if !cooling {
 		return cu, cf, "", false
@@ -330,4 +433,30 @@ func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf libr
 		return cu, cf, reason, true
 	}
 	return cu, cf, "", false // the play will look for another copy
+}
+
+// OpenRefusal is Unavailable for the open route: the copy to start, and a route
+// error when opening is pointless. It is 410 "gone" only when every known
+// source of the file is dead (the cool-down answers only then) and a search
+// really ran and found no other copy (an empty or all-dead answer). A search
+// that failed or was skipped (busy, timed out, slskd unreachable, no time left
+// in the budget, no title to search for), or a pass in which slskd refused a
+// request (HTTP 5xx), says little: that stays the old 502, which Ether does not remember as a refusal. One log line per refusal.
+func (fb *fallback) OpenRefusal(user string, f library.File) (string, library.File, error) {
+	cu, cf, reason, unavailable := fb.Unavailable(user, f)
+	if !unavailable {
+		return cu, cf, nil
+	}
+	e := fb.entry(user, f)
+	fb.mu.Lock()
+	gone := e.noneT == subNone
+	fb.mu.Unlock()
+	if sc, ok := fb.player.(softChecker); ok && sc.CoolingSoft(cu, cf) {
+		gone = false // slskd's own trouble (a refused request) is no proof that the peers are dead
+	}
+	if !gone {
+		return cu, cf, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", f.Path, reason))
+	}
+	log.Printf("slsksource: open %s: gone (%s); every source of the file is dead and no other copy is known", path.Base(f.Path), reason)
+	return cu, cf, sdk.NewRouteError(http.StatusGone, "gone", fmt.Sprintf("%s is not available: %s", f.Path, reason))
 }

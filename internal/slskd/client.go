@@ -159,6 +159,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if resp.StatusCode == http.StatusInternalServerError && notLoggedIn(raw) {
 			return fmt.Errorf("slskd answered %d to %s %s%s: %w", resp.StatusCode, method, path, said(raw), ErrNotConnected)
 		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("slskd answered %d to %s %s: the API key is wrong or not allowed (check the slskd API key in the plugin settings, or SLSKSOURCE_SLSKD_API_KEY)", resp.StatusCode, method, path)
+		}
 		return fmt.Errorf("slskd answered %d to %s %s%s", resp.StatusCode, method, path, said(raw))
 	}
 	if out == nil || len(raw) == 0 {

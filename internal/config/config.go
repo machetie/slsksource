@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,13 @@ type Process struct {
 	TLSCert  string
 	TLSKey   string
 	StateDir string
+	// PublicURL (SLSKSOURCE_PUBLIC_URL) is the address Ether reaches this
+	// service at, when the listen address names no usable host.
+	PublicURL string
+	// Token (SLSKSOURCE_TOKEN) is a shared secret every /ether/ call must carry
+	// (header X-Ether-Plugin-Credential or query parameter token). Empty: only
+	// loopback callers may change settings.
+	Token string
 
 	// Search timing and budget (SLSKSOURCE_FIRST_ANSWER, _SEARCH_WAIT, _SEARCH_QUIET,
 	// _CACHE_TTL, _SEARCH_WINDOW take a duration such as "2.5s" or plain seconds;
@@ -38,14 +46,21 @@ type Process struct {
 	// peer at a time.
 	AltStartAfter time.Duration
 	AltParallel   int
+
+	// PressBudget (SLSKSOURCE_PRESS_BUDGET, 5s to 28s) is the total time one
+	// press may wait for its first byte across all the copies it tries; 0 means
+	// the default (20 s, leaving Ether 10 s of its 30 s to open a stream).
+	PressBudget time.Duration
 }
 
 func LoadProcess() Process {
 	return Process{
-		Listen:   env("SLSKSOURCE_LISTEN", "127.0.0.1:7010"),
-		TLSCert:  env("SLSKSOURCE_TLS_CERT", ""),
-		TLSKey:   env("SLSKSOURCE_TLS_KEY", ""),
-		StateDir: env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
+		Listen:    env("SLSKSOURCE_LISTEN", "127.0.0.1:7010"),
+		TLSCert:   env("SLSKSOURCE_TLS_CERT", ""),
+		TLSKey:    env("SLSKSOURCE_TLS_KEY", ""),
+		StateDir:  env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
+		PublicURL: env("SLSKSOURCE_PUBLIC_URL", ""),
+		Token:     env("SLSKSOURCE_TOKEN", ""),
 
 		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER", 200*time.Millisecond, 10*time.Second),
 		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT", time.Second, time.Minute),
@@ -56,6 +71,8 @@ func LoadProcess() Process {
 
 		AltStartAfter: envDuration("SLSKSOURCE_ALT_START_AFTER", 500*time.Millisecond, 30*time.Second),
 		AltParallel:   envInt("SLSKSOURCE_ALT_PARALLEL", 1, 5),
+
+		PressBudget: envDuration("SLSKSOURCE_PRESS_BUDGET", 5*time.Second, 28*time.Second),
 	}
 }
 
@@ -149,6 +166,9 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 	errs := map[string]string{}
 	if s.SlskdAPIKey == "" {
 		errs["/slskdApiKey"] = "Enter an API key from slskd's configuration."
+	}
+	if u, err := url.Parse(s.SlskdURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs["/slskdUrl"] = "Enter the address with http:// or https://, such as http://127.0.0.1:5030 (SLSKSOURCE_SLSKD_URL when set by environment)."
 	}
 	if !filepath.IsAbs(s.DownloadsDir) {
 		errs["/downloadsDir"] = "Enter the full path of the folder."

@@ -1,0 +1,121 @@
+name: CI
+
+# Vet and test on every push to main and every pull request. Publishes nothing.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -timeout 20m ./...
+
+  shellcheck:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Syntax check
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+
+  setup-script:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the binary
+        run: go build -o "$RUNNER_TEMP/slsksource" ./cmd/slsksource
+
+      - name: Start a fake slskd
+        run: |
+          nohup python3 scripts/testdata/fake_slskd.py 5030 ci-test-key >"$RUNNER_TEMP/fake-slskd.log" 2>&1 &
+          for _ in $(seq 20); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-API-Key: ci-test-key' http://127.0.0.1:5030/api/v0/application)" = 200 ] && exit 0
+            sleep 0.5
+          done
+          echo "fake slskd did not start"; exit 1
+
+      - name: Install through setup.sh (real systemd)
+        run: |
+          sudo mkdir -p /srv/slsk/downloads /srv/slsk/incomplete
+          sudo chmod -R 755 /srv/slsk
+          sudo scripts/setup.sh --non-interactive --binary "$RUNNER_TEMP/slsksource" \
+            --slskd-url http://127.0.0.1:5030 --slskd-key ci-test-key \
+            --downloads-dir /srv/slsk/downloads --incomplete-dir /srv/slsk/incomplete
+
+      - name: Check the install
+        run: |
+          systemctl is-active --quiet slsksource.service
+          curl -fsS http://127.0.0.1:7010/manifest.json | grep -q '"community.slsksource"'
+          [ "$(sudo stat -c %a /etc/slsksource/slsksource.env)" = 600 ]
+          sudo grep '^SLSKSOURCE_TOKEN=' /etc/slsksource/slsksource.env | sort >"$RUNNER_TEMP/token1"
+          [ -s "$RUNNER_TEMP/token1" ]
+          TOKEN=$(sudo sed -n 's/^SLSKSOURCE_TOKEN=//p' /etc/slsksource/slsksource.env)
+          [ -n "$TOKEN" ]
+          curl -fsS -H "X-Ether-Plugin-Credential: $TOKEN" http://127.0.0.1:7010/ether/health | grep -q '"status" *: *"ok"'
+          curl -fsS "http://127.0.0.1:7010/ether/health?token=$TOKEN" | grep -q '"status" *: *"ok"'
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7010/ether/health)" = 401 ]
+
+      - name: Run it a second time (token unchanged)
+        run: |
+          sudo scripts/setup.sh --non-interactive --binary "$RUNNER_TEMP/slsksource" \
+            --slskd-url http://127.0.0.1:5030 --slskd-key ci-test-key \
+            --downloads-dir /srv/slsk/downloads --incomplete-dir /srv/slsk/incomplete
+          systemctl is-active --quiet slsksource.service
+          sudo grep '^SLSKSOURCE_TOKEN=' /etc/slsksource/slsksource.env | sort >"$RUNNER_TEMP/token2"
+          diff "$RUNNER_TEMP/token1" "$RUNNER_TEMP/token2"
+          [ "$(sudo stat -c %a /etc/slsksource/slsksource.env)" = 600 ]
+
+      - name: Uninstall
+        run: |
+          sudo scripts/setup.sh --uninstall --non-interactive --yes
+          ! systemctl is-active --quiet slsksource.service
+          [ ! -e /etc/systemd/system/slsksource.service ]
+          [ ! -e /etc/slsksource ]
+          [ ! -e /usr/local/bin/slsksource ]
+          ! id slsksource
+
+      - name: Service log on failure
+        if: failure()
+        run: sudo journalctl -u slsksource -n 60 --no-pager || true
+
+  docker:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build the image
+        run: docker build -t slsksource:ci .
+
+      - name: Check the compose file
+        run: |
+          cp .env.example .env
+          sed -i 's/^\([A-Z_]*\)=$/\1=ci-value/' .env
+          docker compose config >/dev/null

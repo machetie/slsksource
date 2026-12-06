@@ -2,6 +2,7 @@ package library
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,7 +54,15 @@ func NewStore(statePath string) *Store {
 	s := &Store{path: statePath, byID: map[string]*entry{}, Keep: 14 * 24 * time.Hour, Max: DefaultMaxEntries, Now: time.Now}
 	if b, err := os.ReadFile(statePath); err == nil {
 		var list []Release
-		if json.Unmarshal(b, &list) == nil {
+		if err := json.Unmarshal(b, &list); err != nil {
+			// Keep the bad file: the next write would overwrite it.
+			kept := statePath + ".corrupt-" + time.Now().Format("20060102-150405")
+			if rerr := os.Rename(statePath, kept); rerr != nil {
+				log.Printf("slsksource: ERROR: the release state file %s is not valid JSON (%v) and could not be kept aside (%v); starting empty", statePath, err, rerr)
+			} else {
+				log.Printf("slsksource: ERROR: the release state file %s is not valid JSON (%v); kept as %s, starting empty", statePath, err, kept)
+			}
+		} else {
 			// Oldest first, so that the order of use survives a restart.
 			sort.SliceStable(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 			for _, r := range list {

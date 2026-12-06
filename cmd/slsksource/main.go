@@ -45,6 +45,17 @@ var enJSON []byte
 var iconSVG []byte
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		var v struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(manifestJSON, &v); err != nil {
+			fmt.Fprintf(os.Stderr, "slsksource: manifest: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("slsksource " + v.Version)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -104,9 +115,10 @@ func main() {
 		IncompleteDir: func() string { s, _ := store.Get(); return s.IncompleteDir },
 		AltStartAfter: proc.AltStartAfter,
 		AltParallel:   altParallel(proc.AltParallel),
+		Budget:        proc.PressBudget,
 	}
 
-	songs := &fallback{player: player, find: searcher.AlternatesOf}
+	songs := &fallback{player: player, find: searcher.AlternatesStrict}
 
 	var man sdk.Manifest
 	if err := json.Unmarshal(manifestJSON, &man); err != nil {
@@ -153,9 +165,12 @@ func main() {
 		return ok, msg, details
 	}
 
-	playBase := "https://" + proc.Listen
-	if proc.TLSCert == "" || proc.TLSKey == "" {
-		playBase = "http://" + proc.Listen
+	useTLS := proc.TLSCert != "" && proc.TLSKey != ""
+	if _, err := playBaseFor(proc.Listen, proc.PublicURL, "x", useTLS); err != nil && proc.PublicURL != "" {
+		log.Fatalf("slsksource: %v", err)
+	}
+	if _, err := playBaseFor(proc.Listen, "", "", useTLS); err != nil && proc.PublicURL == "" {
+		log.Printf("slsksource: WARNING: %v; until then play addresses use the Host of Ether's request", err)
 	}
 
 	plugin := sdk.New(sdk.Definition{
@@ -214,15 +229,19 @@ func main() {
 				if !ok {
 					return sdk.OpenStreamResponse{}, fmt.Errorf("unknown release %s", req.StreamID)
 				}
+				if err := badFileIndex(r, req); err != nil {
+					return sdk.OpenStreamResponse{}, err
+				}
 				idx := fileIndex(r, req)
 				if idx < 0 {
 					return sdk.OpenStreamResponse{}, fmt.Errorf("release %s has no such file", req.StreamID)
 				}
 				// A file whose uploaders all failed lately is not asked for again:
-				// say so now, so Ether can pick another source.
-				user, file, reason, unavailable := songs.Unavailable(r.User, r.Files[idx])
-				if unavailable {
-					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusBadGateway, "source_unavailable", fmt.Sprintf("%s is not available right now: %s", r.Files[idx].Path, reason))
+				// say so now (410 gone: Ether takes that as a refusal and asks
+				// another source in the same press).
+				user, file, gone := songs.OpenRefusal(r.User, r.Files[idx])
+				if gone != nil {
+					return sdk.OpenStreamResponse{}, gone
 				}
 				// The download starts now, in its own time: Ether wants the URL
 				// within 3 s and reads the bytes as they arrive.
@@ -237,6 +256,10 @@ func main() {
 						log.Printf("slsksource: open %s: %v", req.StreamID, err)
 					}
 				}(file)
+				playBase, err := playBaseFor(proc.Listen, proc.PublicURL, hostOf(c.Headers), useTLS)
+				if err != nil {
+					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusInternalServerError, "misconfigured", err.Error())
+				}
 				return sdk.OpenStreamResponse{URL: fmt.Sprintf("%s/play/%s/%d", playBase, r.ID, idx)}, nil
 			},
 			Health: func(c *sdk.Context) (sdk.HealthResponse, error) {
@@ -274,8 +297,11 @@ func main() {
 	}
 	mux.HandleFunc("GET /play/{id}/{n}", servePlay)
 	mux.HandleFunc("HEAD /play/{id}/{n}", servePlay)
-	mux.Handle("/", logRequests(plugin))
+	mux.Handle("/", logRequests(guardEther(proc.Token, plugin)))
 
+	if proc.Token == "" && !loopbackListen(proc.Listen) {
+		log.Printf("slsksource: WARNING: listening on %s without SLSKSOURCE_TOKEN: only loopback callers may save settings, but anyone who can reach the port can search and start downloads", proc.Listen)
+	}
 	srv := &http.Server{Addr: proc.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan struct{})
 	go func() {
@@ -304,6 +330,17 @@ func main() {
 }
 
 // fileIndex is the file Ether asked for: by index, by path, or the only one.
+// badFileIndex is a 400 for a file index that names no file of the release.
+func badFileIndex(r library.Release, req sdk.OpenStreamRequest) error {
+	if req.FileIndex != nil && (*req.FileIndex < 0 || *req.FileIndex >= len(r.Files)) {
+		return sdk.NewRouteError(http.StatusBadRequest, "bad_request", fmt.Sprintf("fileIndex %d is not a file of this release (0 to %d)", *req.FileIndex, len(r.Files)-1))
+	}
+	if fileIndex(r, req) < 0 {
+		return sdk.NewRouteError(http.StatusBadRequest, "bad_request", "name a file of this release with fileIndex or file")
+	}
+	return nil
+}
+
 func fileIndex(r library.Release, req sdk.OpenStreamRequest) int {
 	if req.FileIndex != nil {
 		if *req.FileIndex < len(r.Files) {

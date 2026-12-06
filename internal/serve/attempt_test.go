@@ -168,6 +168,9 @@ func TestLookingForALiveTransferIsBoundedAndShared(t *testing.T) {
 	s.mu.Lock()
 	p := s.state("peer", track)
 	p.coolUntil, p.coolReason = clk.Now().Add(10*time.Minute), "x"
+	for _, src := range p.sources {
+		s.markDead(src) // a cool-down is what follows every source failing
+	}
 	s.mu.Unlock()
 	t0 := time.Now()
 	if _, cooling := s.Cooling("peer", track); !cooling {

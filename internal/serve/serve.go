@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -34,6 +35,20 @@ type Daemon interface {
 }
 
 type Server struct {
+	// real is the size slskd reported per remote file name when it differs
+	// from the announced one; guarded by mu.
+	real map[string]int64
+
+	// found caches the finished path per remote name; miss remembers, per
+	// remote name and real size, the folder a scan that found nothing ended
+	// in and its modification time, so that the scan is not repeated while
+	// that folder is unchanged; scans counts the downloads-folder scans made.
+	// fmu guards both maps.
+	fmu   sync.Mutex
+	found map[string]string
+	miss  map[string]missMemo
+	scans atomic.Int64
+
 	Daemon        func() Daemon
 	DownloadsDir  func() string
 	IncompleteDir func() string
@@ -56,6 +71,9 @@ type Server struct {
 	// OpenLimit is how long one request waits for its first byte from all the
 	// sources together (0: 25 s; Ether gives an open about 30 s).
 	OpenLimit time.Duration
+	// Budget is the total time one press (the copies of a song tried one after
+	// the other) may wait for its first byte (0: 20 s). See budget.go.
+	Budget time.Duration
 	// BusyWait is the pause between tries when slskd answers that it is busy
 	// with another enqueue request (0: 300 ms).
 	BusyWait time.Duration
@@ -77,7 +95,8 @@ type Server struct {
 	now func() time.Time
 
 	mu        sync.Mutex
-	plays     map[string]*play // the file as first asked for -> where it is coming from
+	plays     map[string]*play      // the file as first asked for -> where it is coming from
+	dead      map[deadKey]time.Time // peer+file -> when it last sent nothing (see dead.go)
 	lastPrune time.Time
 }
 
@@ -107,6 +126,10 @@ type play struct {
 	// end of one cool-down (or a success) to the next failure of every source:
 	// none is asked twice in a pass.
 	tried map[string]bool
+	// lost is the users that lost a race to an alternate in the current pass:
+	// they were cancelled, not found silent, so the end of the pass does not
+	// remember them as dead.
+	lost map[string]bool
 	// seen is the bytes slskd last reported for each user's transfer of this
 	// file.
 	seen map[string]int64
@@ -121,6 +144,10 @@ type play struct {
 	// failed is why the last attempt ended with no source left; "" while an
 	// attempt is under way or none has failed.
 	failed string
+	// soft is set when a source in the pass failed for slskd's own trouble
+	// (it refused or could not take the request), not because the peer sent
+	// nothing; coolSoft is that, kept for the cool-down the pass ended in.
+	soft, coolSoft bool
 	// rescuedAt is when the rescue search for this file last ran;
 	// rescuing is open while it runs.
 	rescuedAt time.Time
@@ -199,6 +226,8 @@ const (
 	// endedPrefix opens the failure text of a transfer slskd ended; the
 	// transfer's state follows it.
 	endedPrefix = "slskd ended the transfer: "
+	// refusedPrefix opens the failure text of a request slskd would not take.
+	refusedPrefix = "slskd refused the transfer ("
 	// noBase is baseSize while the source in use has not been asked yet: no
 	// size of its partial file counts as growth.
 	noBase = int64(math.MaxInt64)
@@ -230,27 +259,39 @@ func coolDuration(failures int, why string) time.Duration {
 // preferring a user who has not failed lately (from idx on, then from the
 // start) and otherwise the first one in order. It reports false when every
 // source has been tried.
-func (p *play) choose(now time.Time) bool {
+//
+// dead says whether a source is remembered as sending nothing for this very
+// file (nil: none is): those are asked last, and only when nobody else is left,
+// so that a pass over only dead sources still ends and cools down.
+func (p *play) choose(now time.Time, dead func(Source) bool) bool {
 	untried := func(i int) bool { return !p.tried[p.sources[i].User] }
 	good := func(i int) bool {
 		t, bad := p.bad[p.sources[i].User]
 		return !bad || now.Sub(t) >= badFor
 	}
 	n := len(p.sources)
-	for k := 0; k < n; k++ {
-		i := (p.idx + k) % n
-		if untried(i) && good(i) {
-			p.idx = i
-			return true
+	for _, strict := range []bool{true, false} {
+		alive := func(i int) bool { return !strict || dead == nil || !dead(p.sources[i]) }
+		for k := 0; k < n; k++ {
+			i := (p.idx + k) % n
+			if untried(i) && good(i) && alive(i) {
+				p.idx = i
+				return true
+			}
 		}
-	}
-	for i := 0; i < n; i++ {
-		if untried(i) {
-			p.idx = i
-			return true
+		for i := 0; i < n; i++ {
+			if untried(i) && alive(i) {
+				p.idx = i
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// deadNow is the dead test for choose and pickSide at now. The caller holds mu.
+func (s *Server) deadNow(now time.Time) func(Source) bool {
+	return func(src Source) bool { return s.isDead(src, now) }
 }
 
 // exhaust ends a pass in which no source delivered: the file cools down for
@@ -260,8 +301,17 @@ func (s *Server) exhaust(p *play, why string) time.Duration {
 	s.dropSides(p)
 	p.failures++
 	p.tried, p.why = nil, ""
+	lost := p.lost
+	p.lost = nil
 	d := coolDuration(p.failures, why)
 	p.coolUntil, p.coolReason = s.clock().Add(d), why
+	p.coolSoft, p.soft = p.soft, false
+	for _, src := range p.sources {
+		if lost[src.User] {
+			continue // it lost a race to an alternate; it was never found silent
+		}
+		s.markDead(src) // a pass that ended with no delivery: each source failed for this file
+	}
 	return d
 }
 
@@ -342,7 +392,8 @@ func findIn(dir, name string) (string, bool) {
 		return "", false
 	}
 	for _, e := range entries {
-		if !e.IsDir() && sameName(e.Name(), name) {
+		// Regular files only: a symlink in the folder could point outside it.
+		if e.Type().IsRegular() && sameName(e.Name(), name) {
 			return filepath.Join(dir, e.Name()), true
 		}
 	}
@@ -365,7 +416,84 @@ func findDir(dir, name string) (string, bool) {
 
 // Complete is the finished download of a file, if slskd has it: it keeps a
 // finished file in <downloads>/<the remote folder's own name>/.
-func (s *Server) Complete(f library.File) (string, bool) {
+func (s *Server) Complete(user string, f library.File) (string, bool) {
+	fk := user + "\x00" + f.Remote
+	// A path found before is checked with one stat, not a new scan.
+	s.fmu.Lock()
+	cached := s.found[fk]
+	s.fmu.Unlock()
+	if cached != "" {
+		if st, err := os.Lstat(cached); err == nil && st.Mode().IsRegular() && s.sizeFinished(user, f, st.Size()) {
+			return cached, true
+		}
+		s.fmu.Lock()
+		delete(s.found, fk)
+		s.fmu.Unlock()
+	}
+	key := fk + "\x00" + strconv.FormatInt(s.realSize(user, f), 10)
+	s.fmu.Lock()
+	m := s.miss[key]
+	s.fmu.Unlock()
+	if m.dir != "" {
+		// Nothing was there when the folder last looked the same; a file moved
+		// in (slskd renames a finished download into place) changes its mtime.
+		// A time too close to the scan proves little (coarse clocks).
+		if st, err := os.Stat(m.dir); err == nil && st.ModTime().Equal(m.mtime) && m.at.Sub(m.mtime) > 2*time.Second {
+			return "", false
+		}
+	}
+	// What the scan will look at is read before it, so that a file moved in
+	// meanwhile changes the time that is compared next.
+	at := time.Now()
+	var memo missMemo
+	if folder := s.foundFolder(f); folder != "" {
+		if st, err := os.Stat(folder); err == nil {
+			memo = missMemo{dir: folder, mtime: st.ModTime(), at: at}
+		}
+	} else if st, err := os.Stat(s.DownloadsDir()); err == nil {
+		memo = missMemo{dir: s.DownloadsDir(), mtime: st.ModTime(), at: at}
+	}
+	p, ok := s.scanComplete(user, f)
+	if !ok {
+		s.fmu.Lock()
+		if s.miss == nil || len(s.miss) > 4096 {
+			s.miss = map[string]missMemo{}
+		}
+		if memo.dir != "" {
+			s.miss[key] = memo
+		}
+		s.fmu.Unlock()
+	}
+	if ok {
+		s.fmu.Lock()
+		if s.found == nil || len(s.found) > 4096 {
+			s.found = map[string]string{}
+		}
+		s.found[fk] = p
+		s.fmu.Unlock()
+	}
+	return p, ok
+}
+
+type missMemo struct {
+	dir   string
+	mtime time.Time
+	at    time.Time
+}
+
+// foundFolder is the remote folder's own folder inside the downloads folder, "" when absent.
+func (s *Server) foundFolder(f library.File) string {
+	parts := remoteParts(f.Remote)
+	if len(parts) < 2 {
+		return ""
+	}
+	dir, _ := findDir(s.DownloadsDir(), parts[len(parts)-2])
+	return dir
+}
+
+// scanComplete looks through the downloads folder for the finished file.
+func (s *Server) scanComplete(user string, f library.File) (string, bool) {
+	s.scans.Add(1)
 	parts := remoteParts(f.Remote)
 	if len(parts) < 2 {
 		return "", false
@@ -378,10 +506,70 @@ func (s *Server) Complete(f library.File) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if st, err := os.Stat(p); err != nil || st.Size() != f.Size {
+	st, err := os.Stat(p)
+	if err != nil || !s.sizeFinished(user, f, st.Size()) {
 		return "", false
 	}
 	return p, true
+}
+
+// sizeFinished says whether a file of n bytes is the whole file: only when n is
+// positive and equals a known expected size (announced or learned). An empty
+// file, or one of unknown expected size, is never finished by size alone.
+func (s *Server) sizeFinished(user string, f library.File, n int64) bool {
+	if n <= 0 {
+		return false
+	}
+	if f.Size > 0 && n == f.Size {
+		return true
+	}
+	real := s.realSize(user, f)
+	return real > 0 && n == real
+}
+
+// realSize is the size slskd reported for the file's transfer when it differs
+// from the announced one (a peer may change a file after sharing it); 0 when
+// unknown.
+func (s *Server) realSize(user string, f library.File) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.real[user+"\x00"+f.Remote]
+}
+
+// learnSize remembers the size slskd's record gives for f. A finished, successful
+// transfer's byte count is the most reliable; before that the record's size.
+func (s *Server) learnSize(user string, f library.File, tr slskd.Transfer) {
+	n := tr.Size
+	if tr.Done() && tr.Succeeded() && tr.BytesTransferred > 0 {
+		n = tr.BytesTransferred
+	}
+	if n <= 0 || n == f.Size {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.real == nil {
+		s.real = map[string]int64{}
+	}
+	if len(s.real) > 2048 {
+		s.real = map[string]int64{}
+	}
+	s.real[user+"\x00"+f.Remote] = n
+}
+
+// sizeNow is the size the answer for f is sent with: the real size when
+// slskd's record says it differs from the announced one, else the announced.
+func (s *Server) sizeNow(ctx context.Context, user string, f library.File) int64 {
+	src, _, _, _, _ := s.attempt(user, f)
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote); err == nil && ok {
+		s.learnSize(src.User, src.File, tr)
+	}
+	if n := s.realSize(src.User, src.File); n > 0 {
+		return n
+	}
+	return f.Size
 }
 
 // partial is the file slskd is writing: <incomplete>/<user>/<remote folders>/.
@@ -456,7 +644,9 @@ func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
 	}
 	s.mu.Lock()
 	p := s.state(user, f)
-	if !s.clock().Before(p.coolUntil) {
+	if !s.clock().Before(p.coolUntil) || !s.allDead(p, s.clock()) {
+		// Not cooling, or some source has not failed for this file: it is
+		// asked, whatever the others did.
 		s.mu.Unlock()
 		return "", false
 	}
@@ -466,6 +656,15 @@ func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
 		return "", false
 	}
 	return reason, true
+}
+
+// CoolingSoft is whether the cool-down of the file followed a failure that
+// was slskd's own trouble (a refused or failed request), not a peer sending
+// nothing: such a file is not "gone".
+func (s *Server) CoolingSoft(user string, f library.File) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state(user, f).coolSoft
 }
 
 // inProgress is a transfer slskd reports as under way with bytes moved. A
@@ -532,6 +731,7 @@ func (s *Server) revive(ctx context.Context, user string, f library.File) bool {
 				}
 			}
 			p.coolUntil, p.coolReason, p.failed = time.Time{}, "", ""
+			s.clearDead(src)
 			p.started, p.baseSize, p.tried, p.why, p.asking, p.unsure = s.clock(), size, nil, "", false, false
 			log.Printf("slsksource: %s from %s is arriving after all (%d bytes); cool-down ended", path.Base(f.Path), src.User, tr.BytesTransferred)
 			s.mu.Unlock()
@@ -555,11 +755,14 @@ func (s *Server) note(user string, f library.File, from string, n int64) {
 
 // succeeded forgets the failures: bytes arrived.
 func (s *Server) succeeded(user string, f library.File) {
+	s.clearDeadFinished(user, f)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.state(user, f)
 	p.failures, p.coolUntil, p.coolReason, p.tried, p.why = 0, time.Time{}, "", nil, ""
-	s.dropSides(p) // the source in use delivered: the others are not wanted
+	p.lost = nil
+	s.clearDead(p.sources[p.idx]) // its bytes arrived: it is not dead for this file
+	s.dropSides(p)                // the source in use delivered: the others are not wanted
 }
 
 // growth notes the size of src's arriving file as a request sees it, and
@@ -670,17 +873,46 @@ func (s *Server) ask(ctx context.Context, user string, f library.File, src Sourc
 	return err
 }
 
+// clearDeadFinished forgets the dead mark of every source whose finished copy
+// is there: a file that arrived whole, even before anyone saw it growing, is
+// not from a dead peer.
+func (s *Server) clearDeadFinished(user string, f library.File) {
+	s.mu.Lock()
+	sources := append([]Source{}, s.state(user, f).sources...)
+	s.mu.Unlock()
+	var done []Source
+	for _, src := range sources {
+		if _, ok := s.Complete(src.User, src.File); ok {
+			done = append(done, src)
+		}
+	}
+	if len(done) == 0 {
+		return
+	}
+	s.mu.Lock()
+	for _, src := range done {
+		s.clearDead(src)
+	}
+	s.mu.Unlock()
+}
+
 // finished is any source's finished download of the file.
 func (s *Server) finished(user string, f library.File) (string, bool) {
 	s.mu.Lock()
 	sources := append([]Source{}, s.state(user, f).sources...)
 	s.mu.Unlock()
 	for _, src := range sources {
-		if p, ok := s.Complete(src.File); ok {
+		if p, ok := s.Complete(src.User, src.File); ok {
 			return p, true
 		}
 	}
 	return "", false
+}
+
+// Finished is whether a finished download of f is on disk, from any of its sources.
+func (s *Server) Finished(user string, f library.File) bool {
+	_, ok := s.finished(user, f)
+	return ok
 }
 
 // Start makes sure the file is downloaded or being downloaded, from the user
@@ -701,6 +933,12 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 		s.mu.Lock()
 		p := s.state(user, f)
 		now := s.clock()
+		if now.Before(p.coolUntil) && !s.allDead(p, now) {
+			// Some source has not failed for this file (a copy found since, or one
+			// whose mark expired or was cleared): the cool-down does not apply to it.
+			// The pass starts over; failures keeps counting.
+			p.coolUntil, p.coolReason, p.failed = time.Time{}, "", ""
+		}
 		if now.Before(p.coolUntil) {
 			reason := p.coolReason
 			s.mu.Unlock()
@@ -761,7 +999,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 				continue
 			}
 		}
-		if !p.choose(now) { // every source failed in this pass already
+		if !p.choose(now, s.deadNow(now)) { // every source failed in this pass already
 			if ch := p.rescuing; ch != nil {
 				// Another request is searching for more users: the pass is
 				// not over until it has answered.
@@ -832,7 +1070,7 @@ func (s *Server) Start(ctx context.Context, user string, f library.File) error {
 			return err
 		}
 		s.mu.Unlock()
-		why := "slskd refused the transfer (" + err.Error() + ")"
+		why := refusedPrefix + err.Error() + ")"
 		if !s.next(ctx, user, f, src, why) {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -885,6 +1123,14 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			p.bad[from.User] = now
 			p.tried[from.User] = true
+			switch {
+			case ctx.Err() != nil:
+				// The listener left: that says nothing of from.
+			case strings.HasPrefix(why, refusedPrefix):
+				p.soft = true // slskd's trouble, not from's silence
+			default:
+				s.markDead(from)
+			}
 			p.why, p.asking, p.unsure = why, false, false
 		}
 		if len(p.sides) > 0 {
@@ -898,7 +1144,20 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			s.mu.Unlock()
 			return true
 		}
-		if p.choose(now) {
+		was := p.idx
+		if p.choose(now, s.deadNow(now)) {
+			if left, ok := BudgetLeft(ctx); ok && left < s.HopNeeds() {
+				// The next copy would not get its first-byte wait: the press ends
+				// here. The failure stands (from is marked); the next request starts
+				// with the next source.
+				p.idx = was
+				if p.rescuing == nil {
+					p.started = time.Time{}
+				}
+				log.Printf("slsksource: %s from %s: %s; no time left for another copy", name, from.User, why)
+				s.mu.Unlock()
+				return false
+			}
 			p.started, p.baseSize = time.Time{}, noBase
 			log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 			s.mu.Unlock()
@@ -922,7 +1181,11 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			continue // the checks above settle what happened meanwhile
 		}
-		if s.Rescue != nil && now.Sub(p.rescuedAt) >= rescueEvery {
+		rescueFor, fits := s.SearchTime(ctx, s.rescueWait())
+		if !fits && s.Rescue != nil && now.Sub(p.rescuedAt) >= rescueEvery {
+			log.Printf("slsksource: %s: no time left for another copy; no rescue search", name)
+		}
+		if s.Rescue != nil && fits && now.Sub(p.rescuedAt) >= rescueEvery {
 			ch := make(chan struct{})
 			p.rescuing, p.rescuedAt = ch, now
 			known := map[string]bool{}
@@ -931,11 +1194,11 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			}
 			s.mu.Unlock()
 			sizeBefore := s.partialSize(from)
-			rctx, cancel := context.WithTimeout(ctx, s.rescueWait())
+			rctx, cancel := context.WithTimeout(ctx, rescueFor)
 			found, err := s.rescue(rctx, f)
 			cancel()
 			// A user judged too slow may have begun to deliver meanwhile.
-			_, done := s.Complete(from.File)
+			_, done := s.Complete(from.User, from.File)
 			late := done || s.partialSize(from) > max(sizeBefore, 0)
 			s.mu.Lock()
 			p.rescuing = nil
@@ -945,6 +1208,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 				// on, and the marks against it are withdrawn (it did not fail).
 				delete(p.tried, from.User)
 				delete(p.bad, from.User)
+				s.clearDead(from)
 				p.why = ""
 				log.Printf("slsksource: %s from %s: arriving after all", name, from.User)
 			}
@@ -980,7 +1244,7 @@ func (s *Server) next(ctx context.Context, user string, f library.File, from Sou
 			default:
 				log.Printf("slsksource: %s: rescue search found %d other users with it", name, len(added))
 			}
-			if len(added) > 0 && p.choose(s.clock()) {
+			if len(added) > 0 && p.choose(s.clock(), s.deadNow(s.clock())) {
 				p.started, p.baseSize = time.Time{}, noBase
 				log.Printf("slsksource: %s from %s: %s; trying %s", name, from.User, why, p.sources[p.idx].User)
 				s.mu.Unlock()
@@ -1026,7 +1290,7 @@ func (s *Server) cancelAsync(srcs []Source) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, src := range srcs {
-			if _, done := s.Complete(src.File); done {
+			if _, done := s.Complete(src.User, src.File); done {
 				continue
 			}
 			if err := c.Cancel(ctx, src.User, src.File.Remote); err != nil {
@@ -1039,13 +1303,13 @@ func (s *Server) cancelAsync(srcs []Source) {
 // pickSide is the index of the next alternate to ask beside sources[idx]: one
 // not tried in this pass, preferring a user who has not failed lately; -1 when
 // there is none. The caller holds mu.
-func (p *play) pickSide(now time.Time) int {
+func (p *play) pickSide(now time.Time, dead func(Source) bool) int {
 	n := len(p.sources)
 	for _, lately := range []bool{false, true} {
 		for k := 1; k < n; k++ {
 			i := (p.idx + k) % n
 			u := p.sources[i].User
-			if p.tried[u] || u == p.sources[p.idx].User {
+			if p.tried[u] || u == p.sources[p.idx].User || dead != nil && dead(p.sources[i]) {
 				continue
 			}
 			if t, bad := p.bad[u]; bad && now.Sub(t) < badFor && !lately {
@@ -1073,7 +1337,7 @@ func (s *Server) startSide(ctx context.Context, user string, f library.File, pri
 		s.mu.Unlock()
 		return
 	}
-	i := p.pickSide(now)
+	i := p.pickSide(now, s.deadNow(now))
 	if i < 0 {
 		s.mu.Unlock()
 		return
@@ -1112,6 +1376,7 @@ func (s *Server) startSide(ctx context.Context, user string, f library.File, pri
 			p.bad = map[string]time.Time{}
 		}
 		p.bad[src.User] = now
+		s.markDead(src)
 	}
 	s.mu.Unlock()
 	if cut {
@@ -1167,7 +1432,11 @@ func (s *Server) sideArrived(user string, f library.File, src Source) bool {
 	if p.tried == nil {
 		p.tried = map[string]bool{}
 	}
-	p.bad[src.User], p.tried[src.User] = now, true
+	p.bad[src.User], p.tried[src.User] = now, true // it lost a race: not dead
+	if p.lost == nil {
+		p.lost = map[string]bool{}
+	}
+	p.lost[src.User] = true
 	s.takeSide(p, w, now)
 	s.cancelAsync([]Source{src})
 	log.Printf("slsksource: %s: %s delivered first; %s is cancelled", path.Base(f.Path), p.sources[p.idx].User, src.User)
@@ -1289,10 +1558,23 @@ func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f 
 		w.Header().Set("Content-Type", m)
 	}
 	if p, ok := s.finished(user, f); ok {
+		s.clearDeadFinished(user, f)
 		http.ServeFile(w, r, p)
 		return true, nil
 	}
-	sctx, stop := context.WithTimeout(r.Context(), s.openLimit())
+	bctx := r.Context()
+	if h := r.Header.Get("Range"); h != "" && f.Size > 0 {
+		if st, _, kind := rangeFor(h, f.Size); kind == rangePartial && st > 0 {
+			bctx = WithoutBudget(bctx) // a read from the middle of the file is no press
+		}
+	}
+	if left, ok := BudgetLeft(bctx); ok && left < s.hopMargin() {
+		// An earlier copy of this press used the budget up: no first byte can
+		// be waited for any more, so no copy is started with a sliver of time.
+		log.Printf("slsksource: %s: no time left for another copy", path.Base(f.Path))
+		return false, errors.New("no time left in the press budget to start another copy")
+	}
+	sctx, stop := context.WithTimeout(r.Context(), s.openLimitIn(bctx))
 	err = s.Start(sctx, user, f)
 	stop()
 	if err != nil {
@@ -1302,18 +1584,23 @@ func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f 
 		}
 		return false, fmt.Errorf("the download could not be started: %w", err)
 	}
-	start, end := int64(0), f.Size-1
+	size := s.sizeNow(r.Context(), user, f)
+	start, end := int64(0), size-1
 	status := http.StatusOK
 	if h := r.Header.Get("Range"); h != "" {
-		st, en, kind := rangeFor(h, f.Size)
+		st, en, kind := rangeFor(h, size)
 		switch kind {
 		case rangeRefused:
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", f.Size))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 			http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
 			return true, nil
 		case rangePartial:
+			if size != f.Size && st > 0 {
+				// Ether seeks by the size it was told; the copy has another.
+				return false, fmt.Errorf("the file is %d bytes, not the %d announced: a seek into it cannot be answered", size, f.Size)
+			}
 			start, end, status = st, en, http.StatusPartialContent
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, f.Size))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 		}
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
@@ -1382,9 +1669,20 @@ func listenerLeft(err error) bool {
 // left or nothing new arrives for Stall.
 func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, start, end int64, out func([]byte) error) error {
 	pos := start
+	if start > 0 {
+		// A read from the middle of the file is not a press: the budget bounds
+		// the first bytes of a press only.
+		ctx = WithoutBudget(ctx)
+	}
+	sent := false
 	counted := false // this attempt has been shown to deliver: the failures are forgotten
 	buf := make([]byte, 128<<10)
 	begin := time.Now()
+	// The first byte is waited for until OpenLimit, or the press's budget if that ends first.
+	limitAt := begin.Add(s.openLimit())
+	if end, ok := budgetEnd(ctx); ok && end.Before(limitAt) {
+		limitAt = end
+	}
 	lastProgress := begin
 	lastCheck := time.Time{}
 	// The bytes slskd last reported for sawFrom's transfer, as this reader saw
@@ -1438,6 +1736,11 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if err := out(buf[:n]); err != nil {
 				return err
 			}
+			if !sent {
+				// The press has delivered: from now on no budget applies, and a
+				// source failing mid-file recovers as it always did.
+				sent, ctx = true, WithoutBudget(ctx)
+			}
 			pos += int64(n)
 			lastProgress = time.Now()
 			continue
@@ -1452,7 +1755,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			// slskd has not answered for this source yet: its records are an
 			// earlier attempt's, and nothing can have arrived. Wait for it,
 			// within the time an open may take.
-			if pos == start && time.Since(begin) > s.openLimit() {
+			if pos == start && time.Now().After(limitAt) {
 				return fmt.Errorf("slskd did not answer in %s", s.openLimit())
 			}
 			select {
@@ -1469,7 +1772,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if err := s.Start(ctx, user, f); err != nil {
 				return err
 			}
-			if pos == start && time.Since(begin) > s.openLimit() {
+			if pos == start && time.Now().After(limitAt) {
 				return fmt.Errorf("no download could be started in %s", s.openLimit())
 			}
 			select { // never spin, whatever moves the play meanwhile
@@ -1489,7 +1792,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 					return err
 				}
 			}
-			if time.Since(begin) > s.openLimit() && time.Since(lastProgress) > s.openLimit() {
+			if time.Now().After(limitAt) && time.Since(lastProgress) > s.openLimit() {
 				return fmt.Errorf("slskd has not confirmed the download in %s", s.openLimit())
 			}
 			select {
@@ -1507,7 +1810,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			}
 			s.startSide(ctx, user, f, src)
 		}
-		if pos == start && time.Since(begin) > s.openLimit() {
+		if pos == start && time.Now().After(limitAt) {
 			why := fmt.Sprintf("no byte arrived in %s", s.openLimit())
 			if size := s.partialSize(src); size > 0 && time.Since(s.growth(user, f, src, size)) < s.stall() {
 				// The user has delivered, and not long ago: this request
@@ -1516,7 +1819,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 				// for a request that is playing. Nobody is blamed here.
 				return fmt.Errorf("bytes %d on have not arrived in %s", pos, s.openLimit())
 			}
-			if s.clock().Sub(s.startedAt(user, f)) < s.firstByte() {
+			if s.clock().Sub(s.startedAt(user, f)) < s.firstByteIn(ctx, s.startedAt(user, f)) {
 				// This source was asked only a moment ago, after others
 				// failed: the request has run out of time, the source has not.
 				return errors.New(why)
@@ -1552,6 +1855,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			cancel()
 			if err == nil && ok {
 				s.note(user, f, src.User, tr.BytesTransferred)
+				s.learnSize(src.User, src.File, tr)
 				if tr.Done() && !tr.Succeeded() {
 					why = endedPrefix + tr.State
 				} else if inProgress(tr) {
@@ -1563,7 +1867,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 				}
 			}
 		}
-		if why == "" && p == "" && s.clock().Sub(s.startedAt(user, f)) > s.firstByte() {
+		if fbWait := s.firstByteIn(ctx, s.startedAt(user, f)); why == "" && p == "" && s.clock().Sub(s.startedAt(user, f)) > fbWait {
 			// Look again: slskd's answer above may have taken a while, and
 			// the first byte may have landed meanwhile.
 			if now, _ := s.partial(src.User, src.File); now != "" {
@@ -1575,7 +1879,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			if _, done := s.finished(user, f); done {
 				continue
 			}
-			why = fmt.Sprintf("nothing arrived in %s", s.firstByte())
+			why = fmt.Sprintf("nothing arrived in %s", fbWait.Round(time.Millisecond))
 		}
 		if why != "" {
 			if !s.next(ctx, user, f, src, why) {
