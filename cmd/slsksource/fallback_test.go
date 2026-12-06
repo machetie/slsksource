@@ -27,6 +27,14 @@ type fakePlayer struct {
 	users    map[string][]string
 	attempts []string
 	delay    time.Duration
+	// done lists users whose copy of the file is complete on disk.
+	done map[string]bool
+}
+
+func (p *fakePlayer) Finished(user string, f library.File) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.done[user]
 }
 
 func (p *fakePlayer) Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (bool, error) {
@@ -104,7 +112,7 @@ func (fd *finder) find(ctx context.Context, release string, f library.File, skip
 func (fd *finder) n() int { fd.mu.Lock(); defer fd.mu.Unlock(); return fd.calls }
 
 func copyOf(user string) library.Copy {
-	return library.Copy{User: user, File: library.File{Path: "Song.mp3", Remote: `x\` + user + `.mp3`, Size: 10}}
+	return library.Copy{User: user, File: library.File{Path: "Song.mp3", Remote: `x\` + user + `.mp3`, Size: 100}}
 }
 
 var orig = library.File{Path: "Song.flac", Remote: `x\Song.flac`, Size: 100}

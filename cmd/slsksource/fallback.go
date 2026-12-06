@@ -44,6 +44,12 @@ type deadChecker interface {
 	Dead(user string, f library.File) bool
 }
 
+// finishedChecker is what serve.Server offers for "the file itself is complete
+// on disk".
+type finishedChecker interface {
+	Finished(user string, f library.File) bool
+}
+
 // budgeter is what serve.Server offers for the press's total time budget (see
 // serve/budget.go). A player without it is not bounded by one.
 type softChecker interface {
@@ -70,6 +76,10 @@ type fallback struct {
 const (
 	// subKeep is how long a chosen copy stands in for a file.
 	subKeep = 6 * time.Hour
+	// subPin is how long a chosen copy answers for the file before the file
+	// itself is tried again: a failure may have been passing (a queued or
+	// slow peer), and a substitute may be of a lower format.
+	subPin = 5 * time.Minute
 	// subNone is how long "there is no other copy" is believed.
 	subNone = 2 * time.Minute
 	// subTries is how many other copies one request may move through.
@@ -232,9 +242,14 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 // settled is the copy that answers for f now, after going back to the file
 // itself when the copy that stood in has failed too and the file may be had
 // again.
-func (fb *fallback) settled(user string, f library.File) (string, library.File) {
+func (fb *fallback) settled(user string, f library.File, mayMove bool) (string, library.File) {
 	cu, cf := fb.current(user, f)
 	if cu != user || cf.Remote != f.Remote {
+		if mayMove && fb.pinOver(user, f) {
+			// The file itself arrived whole, or the substitute has stood in
+			// long enough: ask for the file itself again.
+			return fb.release(user, f)
+		}
 		if _, dead := fb.player.Cooling(cu, cf); dead {
 			if _, still := fb.player.Cooling(user, f); !still {
 				return fb.back(user, f, cu, cf)
@@ -242,6 +257,34 @@ func (fb *fallback) settled(user string, f library.File) (string, library.File) 
 		}
 	}
 	return cu, cf
+}
+
+// pinOver is whether the substitute for f should stop standing in: the file
+// is complete on disk, or the pin has run out.
+func (fb *fallback) pinOver(user string, f library.File) bool {
+	if fc, ok := fb.player.(finishedChecker); ok && fc.Finished(user, f) {
+		return true
+	}
+	e := fb.entry(user, f)
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	return !e.switched.IsZero() && fb.clock().Sub(e.switched) >= subPin
+}
+
+// release makes f answer for itself again and forgets the failures that led
+// to the substitute (unlike back, which keeps the dead copy as tried).
+func (fb *fallback) release(user string, f library.File) (string, library.File) {
+	e := fb.entry(user, f)
+	if !e.mu.TryLock() {
+		return fb.current(user, f)
+	}
+	defer e.mu.Unlock()
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	e.user, e.file = "", library.File{}
+	e.tried = map[string]bool{user: true}
+	e.none, e.switched, e.replaced = time.Time{}, time.Time{}, time.Time{}
+	return user, f
 }
 
 // back makes f answer for itself again, if the entry still names the dead
@@ -330,10 +373,19 @@ func fromStart(r *http.Request) bool {
 // Play answers a request for f, with another copy of the song when f itself
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release string, f library.File) {
-	cu, cf := fb.settled(user, f)
+	cu, cf := fb.settled(user, f, fromStart(r))
 	if !fromStart(r) && fb.held(user, f) {
 		http.Error(w, "the song has just moved to another copy; start it again from the first byte", http.StatusBadGateway)
 		return
+	}
+	if !fromStart(r) && cf.Size != f.Size && (cu != user || cf.Remote != f.Remote) {
+		// Ether seeks by the size it was told. A substitute of another size
+		// cannot answer that: the file itself is used, else the request fails.
+		if _, cooling := fb.player.Cooling(user, f); cooling {
+			http.Error(w, "the song is playing from another copy of a different size; start it again from the first byte", http.StatusBadGateway)
+			return
+		}
+		cu, cf = user, f
 	}
 	// One budget for the whole press: every copy and every search draws on it.
 	ctx := r.Context()
@@ -368,7 +420,7 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 // is cooling and no other can take its place. Otherwise the copy to start is
 // returned.
 func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf library.File, reason string, unavailable bool) {
-	cu, cf = fb.settled(user, f)
+	cu, cf = fb.settled(user, f, true)
 	reason, cooling := fb.player.Cooling(cu, cf)
 	if !cooling {
 		return cu, cf, "", false

@@ -807,6 +807,12 @@ func (s *Server) finished(user string, f library.File) (string, bool) {
 	return "", false
 }
 
+// Finished is whether a finished download of f is on disk, from any of its sources.
+func (s *Server) Finished(user string, f library.File) bool {
+	_, ok := s.finished(user, f)
+	return ok
+}
+
 // Start makes sure the file is downloaded or being downloaded, from the user
 // asked for or, when slskd cannot reach that user, from the next one who has
 // the same file. It returns once a download is accepted; asking twice for the
