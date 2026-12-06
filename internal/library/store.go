@@ -242,8 +242,9 @@ type Copy struct {
 }
 
 // Copies lists other users' copies of f among the remembered releases: the
-// same file name (letters and digits) and the same size, so the bytes are the
-// same file. At most limit, newest releases first. A release that has a copy
+// same file name (letters and digits), the same size and the same song: when
+// both lengths are known they agree within 2 s, else the last folder name
+// matches (letters and digits). At most limit, newest releases first. A release that has a copy
 // counts as used.
 func (s *Store) Copies(user string, f File, limit int) []Copy {
 	want := squashName(f.Path)
@@ -268,7 +269,7 @@ func (s *Store) Copies(user string, f File, limit int) []Copy {
 			continue
 		}
 		for _, g := range r.Files {
-			if g.Size == f.Size && squashName(g.Path) == want {
+			if g.Size == f.Size && squashName(g.Path) == want && sameSong(f, g) {
 				out = append(out, Copy{User: r.User, File: g})
 				seen[r.User] = true
 				s.touch(s.byID[r.ID])
@@ -280,4 +281,15 @@ func (s *Store) Copies(user string, f File, limit int) []Copy {
 		}
 	}
 	return out
+}
+
+// sameSong tells whether two files with the same name and size may be the same
+// song. Only two known lengths that differ by more than 2 s say no; with a
+// length missing on either side the name and size rule stands.
+func sameSong(a, b File) bool {
+	if a.Length > 0 && b.Length > 0 {
+		d := a.Length - b.Length
+		return d >= -2 && d <= 2
+	}
+	return true
 }
