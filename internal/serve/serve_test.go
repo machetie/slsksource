@@ -33,6 +33,8 @@ type fakeDaemon struct {
 	states map[string]string
 	// refuseAfter delays the refusal, as a slskd that takes a while to fail.
 	refuseAfter time.Duration
+	// trSize is the size slskd reports in its transfer records (0: none).
+	trSize int64
 }
 
 func (f *fakeDaemon) Download(ctx context.Context, user, filename string, size int64) error {
@@ -64,7 +66,7 @@ func (f *fakeDaemon) Transfer(ctx context.Context, user, filename string) (slskd
 	if v, ok := f.states[user]; ok {
 		st = v
 	}
-	return slskd.Transfer{Filename: filename, State: st}, st != "", nil
+	return slskd.Transfer{Filename: filename, State: st, Size: f.trSize}, st != "", nil
 }
 
 func setup(t *testing.T) (*Server, *fakeDaemon, string, string) {

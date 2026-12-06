@@ -34,6 +34,10 @@ type Daemon interface {
 }
 
 type Server struct {
+	// real is the size slskd reported per remote file name when it differs
+	// from the announced one; guarded by mu.
+	real map[string]int64
+
 	Daemon        func() Daemon
 	DownloadsDir  func() string
 	IncompleteDir func() string
@@ -414,10 +418,56 @@ func (s *Server) Complete(f library.File) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if st, err := os.Stat(p); err != nil || st.Size() != f.Size {
+	st, err := os.Stat(p)
+	if err != nil || (st.Size() != f.Size && st.Size() != s.realSize(f)) {
 		return "", false
 	}
 	return p, true
+}
+
+// realSize is the size slskd reported for the file's transfer when it differs
+// from the announced one (a peer may change a file after sharing it); 0 when
+// unknown.
+func (s *Server) realSize(f library.File) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.real[f.Remote]
+}
+
+// learnSize remembers the size slskd's record gives for f. A finished, successful
+// transfer's byte count is the most reliable; before that the record's size.
+func (s *Server) learnSize(f library.File, tr slskd.Transfer) {
+	n := tr.Size
+	if tr.Done() && tr.Succeeded() && tr.BytesTransferred > 0 {
+		n = tr.BytesTransferred
+	}
+	if n <= 0 || n == f.Size {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.real == nil {
+		s.real = map[string]int64{}
+	}
+	if len(s.real) > 2048 {
+		s.real = map[string]int64{}
+	}
+	s.real[f.Remote] = n
+}
+
+// sizeNow is the size the answer for f is sent with: the real size when
+// slskd's record says it differs from the announced one, else the announced.
+func (s *Server) sizeNow(ctx context.Context, user string, f library.File) int64 {
+	src, _, _, _, _ := s.attempt(user, f)
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if tr, ok, err := s.Daemon().Transfer(cctx, src.User, src.File.Remote); err == nil && ok {
+		s.learnSize(src.File, tr)
+	}
+	if n := s.realSize(src.File); n > 0 {
+		return n
+	}
+	return f.Size
 }
 
 // partial is the file slskd is writing: <incomplete>/<user>/<remote folders>/.
@@ -1426,18 +1476,23 @@ func (s *Server) Attempt(w http.ResponseWriter, r *http.Request, user string, f 
 		}
 		return false, fmt.Errorf("the download could not be started: %w", err)
 	}
-	start, end := int64(0), f.Size-1
+	size := s.sizeNow(r.Context(), user, f)
+	start, end := int64(0), size-1
 	status := http.StatusOK
 	if h := r.Header.Get("Range"); h != "" {
-		st, en, kind := rangeFor(h, f.Size)
+		st, en, kind := rangeFor(h, size)
 		switch kind {
 		case rangeRefused:
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", f.Size))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 			http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
 			return true, nil
 		case rangePartial:
+			if size != f.Size && st > 0 {
+				// Ether seeks by the size it was told; the copy has another.
+				return false, fmt.Errorf("the file is %d bytes, not the %d announced: a seek into it cannot be answered", size, f.Size)
+			}
 			start, end, status = st, en, http.StatusPartialContent
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, f.Size))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 		}
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
@@ -1692,6 +1747,7 @@ func (s *Server) copyGrowing(ctx context.Context, user string, f library.File, s
 			cancel()
 			if err == nil && ok {
 				s.note(user, f, src.User, tr.BytesTransferred)
+				s.learnSize(src.File, tr)
 				if tr.Done() && !tr.Succeeded() {
 					why = endedPrefix + tr.State
 				} else if inProgress(tr) {
