@@ -76,6 +76,11 @@ jobs:
           [ "$(sudo stat -c %a /etc/slsksource/slsksource.env)" = 600 ]
           sudo grep '^SLSKSOURCE_TOKEN=' /etc/slsksource/slsksource.env | sort >"$RUNNER_TEMP/token1"
           [ -s "$RUNNER_TEMP/token1" ]
+          TOKEN=$(sudo sed -n 's/^SLSKSOURCE_TOKEN=//p' /etc/slsksource/slsksource.env)
+          [ -n "$TOKEN" ]
+          curl -fsS -H "X-Ether-Plugin-Credential: $TOKEN" http://127.0.0.1:7010/ether/health | grep -q '"status" *: *"ok"'
+          curl -fsS "http://127.0.0.1:7010/ether/health?token=$TOKEN" | grep -q '"status" *: *"ok"'
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7010/ether/health)" = 401 ]
 
       - name: Run it a second time (token unchanged)
         run: |

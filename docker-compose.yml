@@ -3,7 +3,7 @@
 # Folders under ./data are created by you first: see the README ("Docker route").
 services:
   slskd:
-    image: slskd/slskd:latest
+    image: slskd/slskd:0.26.2 # a released version, not latest: a new slskd can change its settings names
     restart: unless-stopped
     # Run as your own user, not as root. This keeps the files readable for SlskSource.
     user: "${SLSK_UID:-1000}:${SLSK_GID:-1000}"
