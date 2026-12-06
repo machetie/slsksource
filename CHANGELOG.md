@@ -19,6 +19,14 @@ Everything in between is grouped by day.
   - The learned real size and the cached finished path are kept per user and path, so two peers sharing a file name no longer mix (9d0c7be).
   - The cached finished file is re-checked with Lstat, so a symlink swapped in afterwards is not served (f48e67a).
   - Play links prefer the request's Host header; `X-Forwarded-Host` is accepted only as a plain host[:port] (698863d).
+- A file counts as a finished download only when its size is above 0 and equals a known expected size; an empty
+  file created before it is filled no longer ends a play in 502.
+- `/ether/open/{id}` without a file on a multi-file release answers 400, not 500.
+- `scripts/setup.sh` passes the slskd key and the token to curl on stdin (not visible in `ps`), `--uninstall` removes the
+  service user and state folder only if the script created them, and a foreign unit file is kept as `.bak`.
+- docker-compose pins slskd to 0.26.2.
+- Known limitation: a file that is created in place and grows without its folder's modification time changing is not
+  found until the folder changes (a remembered miss is trusted for an unchanged folder).
 - Known limitations: an old partial file is still served before the new download has delivered data (unchanged from 0.1.0).
 - Setup script `scripts/setup.sh`, Dockerfile, docker-compose and `.env.example` for friends; README rewritten.
 - Changes listed below under the former "Unreleased" heading.

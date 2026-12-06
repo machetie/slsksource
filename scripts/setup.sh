@@ -414,6 +414,11 @@ if [ "$NO_SYSTEMD" = 1 ]; then
 else
 	PROTECT_HOME=true
 	case "$DOWNLOADS_DIR$INCOMPLETE_DIR" in /home/* | */home/*) PROTECT_HOME=read-only ;; esac
+	# A unit file that is not ours is kept as .bak before it is replaced.
+	if [ -f "$UNIT_FILE" ] && ! grep -q "Ether music source plugin for Soulseek" "$UNIT_FILE"; then
+		cp -p "$UNIT_FILE" "$UNIT_FILE.bak"
+		warn "$UNIT_FILE was not written by this script; the old copy is kept as $UNIT_FILE.bak."
+	fi
 	{
 		say "[Unit]"
 		say "Description=SlskSource (Ether music source plugin for Soulseek, through slskd)"
