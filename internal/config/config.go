@@ -22,6 +22,10 @@ type Process struct {
 	TLSCert  string
 	TLSKey   string
 	StateDir string
+	// Token (SLSKSOURCE_TOKEN) is a shared secret every /ether/ call must carry
+	// (header X-Ether-Plugin-Credential or query parameter token). Empty: only
+	// loopback callers may change settings.
+	Token string
 
 	// Search timing and budget (SLSKSOURCE_FIRST_ANSWER, _SEARCH_WAIT, _SEARCH_QUIET,
 	// _CACHE_TTL, _SEARCH_WINDOW take a duration such as "2.5s" or plain seconds;
@@ -51,6 +55,7 @@ func LoadProcess() Process {
 		TLSCert:  env("SLSKSOURCE_TLS_CERT", ""),
 		TLSKey:   env("SLSKSOURCE_TLS_KEY", ""),
 		StateDir: env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
+		Token:    env("SLSKSOURCE_TOKEN", ""),
 
 		FirstAnswer:  envDuration("SLSKSOURCE_FIRST_ANSWER", 200*time.Millisecond, 10*time.Second),
 		SearchWait:   envDuration("SLSKSOURCE_SEARCH_WAIT", time.Second, time.Minute),

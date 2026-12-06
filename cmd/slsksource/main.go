@@ -276,8 +276,11 @@ func main() {
 	}
 	mux.HandleFunc("GET /play/{id}/{n}", servePlay)
 	mux.HandleFunc("HEAD /play/{id}/{n}", servePlay)
-	mux.Handle("/", logRequests(plugin))
+	mux.Handle("/", logRequests(guardEther(proc.Token, plugin)))
 
+	if proc.Token == "" && !loopbackListen(proc.Listen) {
+		log.Printf("slsksource: WARNING: listening on %s without SLSKSOURCE_TOKEN: only loopback callers may save settings, but anyone who can reach the port can search and start downloads", proc.Listen)
+	}
 	srv := &http.Server{Addr: proc.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan struct{})
 	go func() {
