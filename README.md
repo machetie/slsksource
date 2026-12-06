@@ -95,7 +95,7 @@ Ether only sends a plugin its settings over HTTPS (a secure address). This setup
 
 The token in the address is a password. Anyone who has it can use your SlskSource. Do not post the address.
 
-The token does not protect the play links (`/play/...`). They only serve files of releases the plugin has already listed, and the ids are not guessable, but anyone who can reach the port and knows one can stream it. So do not expose port 7010 to the internet; keep it on your own network (the default only listens on this machine).
+The token does not protect the play links (`/play/...`). They only serve files of releases the plugin has already listed, and the ids are not secret (they are derived from the Soulseek user and folder name), so anyone who can reach the port and knows a listed release can stream it. So do not expose port 7010 to the internet; keep it on your own network (the default only listens on this machine).
 
 ## Is it working?
 
