@@ -377,7 +377,8 @@ func findIn(dir, name string) (string, bool) {
 		return "", false
 	}
 	for _, e := range entries {
-		if !e.IsDir() && sameName(e.Name(), name) {
+		// Regular files only: a symlink in the folder could point outside it.
+		if e.Type().IsRegular() && sameName(e.Name(), name) {
 			return filepath.Join(dir, e.Name()), true
 		}
 	}
