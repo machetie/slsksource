@@ -47,18 +47,31 @@ for i in "${!keys[@]}"; do
   fi
 done
 sed "${sedargs[@]}" "$example" >"$tmp"
-for i in "${appended[@]}"; do
+for i in ${appended[@]+"${appended[@]}"}; do
   printf '%s=%s\n' "${keys[$i]}" "${vals[$i]}" >>"$tmp"
 done
 
 # Final step that cannot overwrite: a hard link fails if .env appeared in the meantime.
-if ! ln "$tmp" "$target" 2>/dev/null; then
+# Without hard links (some filesystems), create .env exclusively (noclobber = O_EXCL, mode 600
+# from the umask) and copy into it; an existing .env is never touched.
+if ! lnerr="$(ln "$tmp" "$target" 2>&1)"; then
   if [ -e "$target" ]; then
     echo "make-env: $target already exists; nothing changed."
     exit 0
   fi
-  echo "make-env: could not create $target" >&2
-  exit 1
+  if ! mverr="$( (set -o noclobber; : >"$target") 2>&1)"; then
+    if [ -e "$target" ]; then
+      echo "make-env: $target already exists; nothing changed."
+      exit 0
+    fi
+    echo "make-env: could not create $target (hard link: $lnerr; exclusive create: $mverr)" >&2
+    exit 1
+  fi
+  if ! cat "$tmp" >"$target"; then
+    rm -f "$target"
+    echo "make-env: could not write $target (hard link: $lnerr)" >&2
+    exit 1
+  fi
 fi
 
 echo "make-env: wrote $target (mode 600)."
@@ -66,7 +79,7 @@ echo "Generated: SLSKD_API_KEY, SLSKD_WEB_PASSWORD, SLSKSOURCE_TOKEN."
 echo "Set from this user: SLSK_UID=$uid, SLSK_GID=$gid."
 if [ "${#appended[@]}" -gt 0 ]; then
   names=""
-  for i in "${appended[@]}"; do names="$names ${keys[$i]}"; done
+  for i in ${appended[@]+"${appended[@]}"}; do names="$names ${keys[$i]}"; done
   echo "Not in .env.example, so appended at the end:$names."
 fi
 echo "Still to fill in by hand: SOULSEEK_USERNAME and SOULSEEK_PASSWORD (your Soulseek account)."
