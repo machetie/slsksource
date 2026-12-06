@@ -47,3 +47,21 @@ func TestANegativeOrTooLargeFileIndexIs400(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestOpenWithoutAFileOnAMultiFileReleaseIs400(t *testing.T) {
+	r := library.Release{Files: []library.File{{Path: "a"}, {Path: "b"}}}
+	for _, req := range []sdk.OpenStreamRequest{{}, {File: "nope"}} {
+		err := badFileIndex(r, req)
+		var re *sdk.RouteError
+		if !errors.As(err, &re) || re.Status != 400 {
+			t.Errorf("%+v: %v", req, err)
+		}
+	}
+	if err := badFileIndex(r, sdk.OpenStreamRequest{File: "b"}); err != nil {
+		t.Error(err)
+	}
+	one := library.Release{Files: []library.File{{Path: "a"}}}
+	if err := badFileIndex(one, sdk.OpenStreamRequest{}); err != nil {
+		t.Error(err)
+	}
+}

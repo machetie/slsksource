@@ -335,6 +335,9 @@ func badFileIndex(r library.Release, req sdk.OpenStreamRequest) error {
 	if req.FileIndex != nil && (*req.FileIndex < 0 || *req.FileIndex >= len(r.Files)) {
 		return sdk.NewRouteError(http.StatusBadRequest, "bad_request", fmt.Sprintf("fileIndex %d is not a file of this release (0 to %d)", *req.FileIndex, len(r.Files)-1))
 	}
+	if fileIndex(r, req) < 0 {
+		return sdk.NewRouteError(http.StatusBadRequest, "bad_request", "name a file of this release with fileIndex or file")
+	}
 	return nil
 }
 
