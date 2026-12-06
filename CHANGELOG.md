@@ -6,6 +6,7 @@ Everything in between is grouped by day.
 
 ## 0.2.0 (unreleased)
 
+- README now leads with the script route, Docker second (using `scripts/make-env.sh`), the by-hand route last; developer notes moved to `docs/development.md`.
 - Removed the nine unused timing and budget process options (`SLSKSOURCE_FIRST_ANSWER`, `_SEARCH_WAIT`, `_SEARCH_QUIET`, `_CACHE_TTL`, `_SEARCH_BUDGET`, `_SEARCH_WINDOW`, `_ALT_START_AFTER`, `_ALT_PARALLEL`, `_PRESS_BUDGET`). The built-in values they defaulted to are unchanged; a set variable is ignored with one warning line at start.
 - `slsksource --version` prints the version and exits without starting the server.
 - CI (`go vet`, `go test`) on pull requests and pushes to `main`; a release workflow builds static linux amd64 and arm64
