@@ -111,6 +111,10 @@ type play struct {
 	// end of one cool-down (or a success) to the next failure of every source:
 	// none is asked twice in a pass.
 	tried map[string]bool
+	// lost is the users that lost a race to an alternate in the current pass:
+	// they were cancelled, not found silent, so the end of the pass does not
+	// remember them as dead.
+	lost map[string]bool
 	// seen is the bytes slskd last reported for each user's transfer of this
 	// file.
 	seen map[string]int64
@@ -282,10 +286,15 @@ func (s *Server) exhaust(p *play, why string) time.Duration {
 	s.dropSides(p)
 	p.failures++
 	p.tried, p.why = nil, ""
+	lost := p.lost
+	p.lost = nil
 	d := coolDuration(p.failures, why)
 	p.coolUntil, p.coolReason = s.clock().Add(d), why
 	p.coolSoft, p.soft = p.soft, false
 	for _, src := range p.sources {
+		if lost[src.User] {
+			continue // it lost a race to an alternate; it was never found silent
+		}
 		s.markDead(src) // a pass that ended with no delivery: each source failed for this file
 	}
 	return d
@@ -598,6 +607,7 @@ func (s *Server) succeeded(user string, f library.File) {
 	defer s.mu.Unlock()
 	p := s.state(user, f)
 	p.failures, p.coolUntil, p.coolReason, p.tried, p.why = 0, time.Time{}, "", nil, ""
+	p.lost = nil
 	s.clearDead(p.sources[p.idx]) // its bytes arrived: it is not dead for this file
 	s.dropSides(p)                // the source in use delivered: the others are not wanted
 }
@@ -1264,6 +1274,10 @@ func (s *Server) sideArrived(user string, f library.File, src Source) bool {
 		p.tried = map[string]bool{}
 	}
 	p.bad[src.User], p.tried[src.User] = now, true // it lost a race: not dead
+	if p.lost == nil {
+		p.lost = map[string]bool{}
+	}
+	p.lost[src.User] = true
 	s.takeSide(p, w, now)
 	s.cancelAsync([]Source{src})
 	log.Printf("slsksource: %s: %s delivered first; %s is cancelled", path.Base(f.Path), p.sources[p.idx].User, src.User)
