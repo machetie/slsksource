@@ -4,7 +4,14 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
-## Unreleased (branch `fix/no-data-peers`, not deployed)
+## 0.2.0 (unreleased)
+
+- `slsksource --version` prints the version and exits without starting the server.
+- CI (`go vet`, `go test`) on pull requests and pushes to `main`; a release workflow builds static linux amd64 and arm64
+  binaries with a sha256 file when a tag `v*` is pushed.
+- Changes listed below under the former "Unreleased" heading.
+
+## Former Unreleased (branch `fix/no-data-peers`)
 
 - A peer that took a download and sent nothing is remembered per peer and file for 10 minutes; the cool-down answers
   only when every source of the file is dead, so an untried alternate is never blocked by it.

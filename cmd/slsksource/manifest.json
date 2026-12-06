@@ -1,6 +1,6 @@
 {
   "id": "community.slsksource",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "SlskSource",
   "description": "Finds music on Soulseek through your own slskd when no other source has it.",
   "types": ["other"],
