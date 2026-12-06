@@ -40,6 +40,8 @@ Run it as root. It asks for what it needs; every question can be answered up fro
                          checkout, else build from the checkout if Go is installed)
   --slskd-url URL        address of slskd            (env SLSKSOURCE_SLSKD_URL)
   --slskd-key KEY        slskd API key               (env SLSKSOURCE_SLSKD_API_KEY)
+                         (a key on the command line shows in `ps`: prefer the env
+                         variable or the prompt)
   --downloads-dir DIR    slskd's finished downloads  (env SLSKSOURCE_DOWNLOADS_DIR)
   --incomplete-dir DIR   slskd's unfinished downloads (env SLSKSOURCE_INCOMPLETE_DIR)
   --ether-host HOST      Ether runs on ANOTHER machine: the name or address of THIS
@@ -87,6 +89,7 @@ ETC_DIR="$PREFIX/etc/slsksource"
 ENV_FILE="$ETC_DIR/slsksource.env"
 STATE_DIR="$PREFIX/var/lib/slsksource"
 UNIT_FILE="$PREFIX/etc/systemd/system/slsksource.service"
+MARKER="$ETC_DIR/created-by-setup"
 PID_FILE="$STATE_DIR/slsksource.pid"
 LOG_FILE="$STATE_DIR/slsksource.log"
 # Where the service itself looks for state (the real path, never the test prefix).
@@ -123,6 +126,16 @@ ask() { # ask VAR "question" default
 	printf -v "$__var" '%s' "${ans:-$def}"
 }
 
+# curl_h "Header: value" curl-args...  The header goes to curl on stdin, never on
+# its command line, so a key or token does not show in `ps`.
+curl_h() {
+	local h=$1
+	shift
+	h=${h//\\/\\\\}
+	h=${h//\"/\\\"}
+	printf 'header = "%s"\n' "$h" | curl -K - "$@"
+}
+
 ask_secret() { # ask_secret VAR "question"  (nothing is shown while typing)
 	local __var=$1 q=$2 ans
 	interactive || return 0
@@ -151,9 +164,20 @@ if [ "$UNINSTALL" = 1 ]; then
 		systemctl daemon-reload || true
 	fi
 	rm -f "$BIN_PATH" "$BIN_PATH".new
-	rm -rf "$ETC_DIR" "$STATE_DIR"
+	MADE_USER=$(grep -c '^user$' "$MARKER" 2>/dev/null || true)
+	MADE_STATE=$(grep -c '^state$' "$MARKER" 2>/dev/null || true)
+	rm -rf "$ETC_DIR"
+	if [ "${MADE_STATE:-0}" -gt 0 ]; then
+		rm -rf "$STATE_DIR"
+	else
+		say "Left $STATE_DIR (and the list of found releases in it) in place: this script did not create it."
+	fi
 	if [ -z "$PREFIX" ] && id "$SERVICE_USER" >/dev/null 2>&1; then
-		userdel "$SERVICE_USER" 2>/dev/null || true
+		if [ "${MADE_USER:-0}" -gt 0 ]; then
+			userdel "$SERVICE_USER" 2>/dev/null || true
+		else
+			say "Left the user $SERVICE_USER in place: this script did not create it."
+		fi
 	fi
 	say "SlskSource is removed."
 	exit 0
@@ -182,7 +206,7 @@ fi
 
 # ---- 2. slskd ----
 probe_slskd() { # probe_slskd URL KEY -> sets PROBE_CODE, PROBE_BODY
-	PROBE_BODY=$(curl -sS -m 8 -o - -w '\n%{http_code}' -H "X-API-Key: $2" "${1%/}/api/v0/application" 2>/dev/null) || PROBE_BODY=$'\n000'
+	PROBE_BODY=$(curl_h "X-API-Key: $2" -sS -m 8 -o - -w '\n%{http_code}' "${1%/}/api/v0/application" 2>/dev/null) || PROBE_BODY=$'\n000'
 	PROBE_CODE=${PROBE_BODY##*$'\n'}
 	PROBE_BODY=${PROBE_BODY%$'\n'*}
 }
@@ -205,7 +229,8 @@ if [ -z "$SLSKD_URL" ]; then
 		interactive || die "no slskd address. Pass --slskd-url (and --slskd-key)."
 	fi
 fi
-ask SLSKD_URL "Address of slskd, for example http://127.0.0.1:5030:" "http://127.0.0.1:5030"
+# No default is offered when nothing answered at the usual address.
+ask SLSKD_URL "Address of slskd, for example http://127.0.0.1:5030:" "$SLSKD_URL"
 case "$SLSKD_URL" in http://* | https://*) ;; *) die "the slskd address must start with http:// or https:// (got: $SLSKD_URL)" ;; esac
 SLSKD_URL=${SLSKD_URL%/}
 
@@ -313,6 +338,7 @@ DL_GROUP=""
 if [ -z "$PREFIX" ] && [ "$NO_SYSTEMD" != 1 ]; then
 	if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 		useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+		MARK_USER=1
 	fi
 	if [ -d "$DOWNLOADS_DIR" ]; then
 		DL_GROUP=$(stat -c %G "$DOWNLOADS_DIR")
@@ -323,7 +349,11 @@ if [ -z "$PREFIX" ] && [ "$NO_SYSTEMD" != 1 ]; then
 		fi
 	fi
 fi
+[ -d "$STATE_DIR" ] || MARK_STATE=1
 mkdir -p "$ETC_DIR" "$STATE_DIR" "$(dirname "$BIN_PATH")"
+# What this script created is noted, so --uninstall removes only that.
+[ "${MARK_USER:-0}" != 1 ] || echo user >>"$MARKER"
+[ "${MARK_STATE:-0}" != 1 ] || echo state >>"$MARKER"
 if [ -z "$PREFIX" ] && [ "$NO_SYSTEMD" != 1 ]; then
 	chown "$SERVICE_USER:$SERVICE_USER" "$STATE_DIR"
 	chmod 0700 "$STATE_DIR"
@@ -440,7 +470,7 @@ until curl -fsS -m 3 -o /dev/null "$BASE/manifest.json" 2>/dev/null; do
 	sleep 1
 done
 say "The service answers at $BASE."
-HEALTH=$(curl -sS -m 10 -H "X-Ether-Plugin-Credential: $TOKEN" "$BASE/ether/health" 2>/dev/null || true)
+HEALTH=$(curl_h "X-Ether-Plugin-Credential: $TOKEN" -sS -m 10 "$BASE/ether/health" 2>/dev/null || true)
 case "$HEALTH" in
 *'"ok"'*) say "Health check: ok (slskd is logged in and both folders can be read)." ;;
 *) warn "Health check says: ${HEALTH:-no answer}. Fix what it names (the README table 'Something is wrong' helps), then run this script again." ;;
