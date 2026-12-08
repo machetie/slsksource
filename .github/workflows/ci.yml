@@ -39,6 +39,24 @@ jobs:
       - name: ShellCheck
         run: shellcheck scripts/*.sh
 
+  etherpkg:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Downloads the stock Ether CLI (checked against the release's checksums.txt and a
+      # sha256 pinned in the script), runs "plugin check" and "plugin pack", and fails if
+      # the package holds a Go file.
+      - name: Pack the .etherpkg
+        run: scripts/pack-etherpkg.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: etherpkg
+          path: dist/*.etherpkg
+          if-no-files-found: error
+
   setup-script:
     timeout-minutes: 15
     runs-on: ubuntu-latest

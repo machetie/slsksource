@@ -1,6 +1,6 @@
 name: Release
 
-# A release is made only by pushing a tag named v<version> (for example v0.2.0).
+# A release is made only by pushing a tag named v<version> (for example v0.3.0).
 # A push to a branch, including main, never publishes anything. The tag must equal
 # "version" in cmd/slsksource/manifest.json and its commit must be on main.
 
@@ -56,6 +56,12 @@ jobs:
               -o "dist/slsksource-$ver-linux-$arch" ./cmd/slsksource
           done
           (cd dist && sha256sum slsksource-* > "slsksource-$ver-sha256sums.txt" && cat "slsksource-$ver-sha256sums.txt")
+
+      - name: Pack the .etherpkg
+        run: |
+          scripts/pack-etherpkg.sh
+          ver="${GITHUB_REF_NAME#v}"
+          (cd dist && sha256sum community.slsksource-"$ver".etherpkg >> "slsksource-$ver-sha256sums.txt" && cat "slsksource-$ver-sha256sums.txt")
 
       - name: Check the amd64 binary reports the tag version
         run: |
