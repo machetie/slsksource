@@ -180,6 +180,7 @@ func TestZE4Long(t *testing.T) {
 
 // F5 cancelled waiter race, jittered.
 func TestZE5WaiterCancel(t *testing.T) {
+	t.Parallel()
 	double, blamed := 0, 0
 	const runs = 500
 	for i := 0; i < runs; i++ {
@@ -357,6 +358,7 @@ func TestZEB1bReaderExhaustDuringRescue(t *testing.T) {
 
 // B2: two (or many) Starts settling the same unsure attempt.
 func TestZEB2DoubleSettle(t *testing.T) {
+	t.Parallel()
 	for _, alts := range [][]string{nil, {"b"}, {"b", "c"}} {
 		bad := 0
 		for run := 0; run < 150; run++ {

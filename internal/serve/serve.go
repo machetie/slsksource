@@ -1539,14 +1539,6 @@ func rangeFor(h string, size int64) (start, end int64, kind rangeKind) {
 	return 0, 0, rangeIgnore
 }
 
-// parseRange reads a single "bytes=a-b" range against size. ok is false for
-// anything else (no header, several ranges, an unsatisfiable one); when ok,
-// 0 <= start <= end < size.
-func parseRange(h string, size int64) (start, end int64, ok bool) {
-	start, end, kind := rangeFor(h, size)
-	return start, end, kind == rangePartial
-}
-
 // Attempt answers one request for f like Play, except that when nothing could
 // be sent (the download could not be started, or no byte arrived) it writes
 // no response and returns answered false with the reason, so the caller may

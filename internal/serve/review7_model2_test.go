@@ -187,7 +187,7 @@ func TestZKLateSeeds(t *testing.T) {
 	base := runtime.NumGoroutine()
 	var mu sync.Mutex
 	bad := 0
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, 32)
 	var wg sync.WaitGroup
 	for s := int64(70000); s < 70000+n; s++ {
 		wg.Add(1)
@@ -287,7 +287,7 @@ func TestZKSeekSeeds(t *testing.T) {
 	}
 	var mu sync.Mutex
 	bad := 0
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, 32)
 	var wg sync.WaitGroup
 	for s := int64(80000); s < 80000+n; s++ {
 		wg.Add(1)

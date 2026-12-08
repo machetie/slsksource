@@ -13,15 +13,15 @@ This is an unofficial project. It is not affiliated with Soulseek or slskd.
 - A Soulseek account. It is free: slskd creates it the first time you log in with a new name and password.
 - slskd, logged in to Soulseek, with an API key (a password that lets SlskSource use slskd). The Docker route below sets up slskd for you.
 - A Music plugin build that plays releases from source plugins like this one. The stock Music plugin 0.3.3 does not do this yet; the person who gave you this plugin gives you that package too (a change for the official Music plugin is prepared).
-- For the script route: `curl`, and either a ready-made `slsksource` program file or Go (the version named in `go.mod`) to build it.
+- For the script route: `curl`, and either a ready-made `slsksource` program file or Go (the version named in `go.mod`) to build it. For the Docker route: Docker with the compose plugin.
 
 slskd and SlskSource must run on the same machine, because SlskSource plays the file slskd is still writing.
 
-## Setup in 5 steps
+## Install with the script (Linux with systemd)
 
-### Route A: the script (Linux with systemd)
+This is the main route. Do these steps in order.
 
-1. Install slskd and log it in to Soulseek. The slskd project documents how: <https://github.com/slskd/slskd>. Its documented routes are Docker and a downloaded program file. This repository does not install slskd for you. (If you prefer Docker for everything, use Route B instead.)
+1. Install slskd and log it in to Soulseek. The slskd project documents how: <https://github.com/slskd/slskd>. Its documented routes are Docker and a downloaded program file. This repository does not install slskd for you. (If you prefer Docker for everything, use the Docker route further down instead.)
 2. In slskd's web page, make an API key, or set one in its configuration (`web.authentication.api_keys` in `slskd.yml`, or the `SLSKD_API_KEY` setting). Keep it for step 4.
 3. Get this repository onto the machine (`git clone`, or unpack the download). Put the `slsksource` program file next to it, or have Go installed so the script can build one.
 4. Run the script as root:
@@ -31,59 +31,9 @@ slskd and SlskSource must run on the same machine, because SlskSource plays the 
    ```
 
    It looks for slskd, asks for its address and API key (what you type for the key is hidden), asks where slskd keeps its downloads, makes a random token, installs and starts the service, and checks that it answers. Running it twice is safe: it keeps your token and settings.
-5. The script ends by printing one address that looks like `http://127.0.0.1:7010/manifest.json?token=...`. Paste it into Ether (see "Add it to Ether").
+5. The script ends by printing one address that looks like `http://127.0.0.1:7010/manifest.json?token=...`. Paste it into Ether (next section).
 
 Useful script options: `--binary PATH` (use a ready program file), `--ether-host ADDRESS` (Ether runs on another machine), `--non-interactive`, `--uninstall`. Run `./scripts/setup.sh --help` for all of them.
-
-### Route B: Docker
-
-This starts slskd and SlskSource together. You need Docker with the compose plugin. The compose file pins slskd to the released version `0.26.2` (not `latest`); raise it on purpose when you want a newer slskd.
-
-1. Copy the settings file and fill it in:
-
-   ```sh
-   cp .env.example .env
-   chmod 600 .env
-   nano .env
-   ```
-
-   Fill in your Soulseek name and password, the slskd API key, the slskd web password and the SlskSource token. The file explains how to make each one. Set `SLSK_UID` and `SLSK_GID` to the output of `id -u` and `id -g`.
-2. Make the folders the containers share, as your own user:
-
-   ```sh
-   mkdir -p data/slskd data/downloads data/incomplete data/slsksource
-   ```
-
-3. Start both:
-
-   ```sh
-   docker compose up -d --build
-   ```
-
-4. Check that both run: `docker compose ps`, then `curl http://127.0.0.1:7010/manifest.json`.
-5. The address for Ether is `http://127.0.0.1:7010/manifest.json?token=YOUR-TOKEN` (the token you put in `.env`). If Ether runs on another machine, see the notes in `.env.example`.
-
-The Docker route shares nothing on Soulseek: `docker-compose.yml` lists no shared folders.
-
-### Route C: by hand
-
-1. Build the program: `go build -o slsksource ./cmd/slsksource`.
-2. Create a user and the folders, and install the program:
-
-   ```sh
-   sudo useradd --system --no-create-home --shell /usr/sbin/nologin slsksource
-   sudo install -d -o slsksource -g slsksource -m 700 /var/lib/slsksource
-   sudo install -d -m 755 /etc/slsksource
-   sudo install -m 755 slsksource /usr/local/bin/slsksource
-   ```
-
-3. Make the settings file `/etc/slsksource/slsksource.env` (mode 600, see `deploy/slsksource.env.example` and the table below). It needs at least `SLSKSOURCE_TOKEN`, `SLSKSOURCE_SLSKD_URL`, `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_DOWNLOADS_DIR` and `SLSKSOURCE_INCOMPLETE_DIR`.
-4. Let the service user read slskd's download folders (add it to the group that owns them: `sudo usermod -aG GROUP slsksource`).
-5. Copy `deploy/slsksource.service` to `/etc/systemd/system/`, change its `SupplementaryGroups=` line to that group (or delete the line), then `sudo systemctl enable --now slsksource`.
-
-## Why settings come from the env file
-
-Ether only sends a plugin its settings over HTTPS (a secure address). This setup uses plain HTTP on your own machine, so the settings are read from the env file instead, and the Ether settings page for SlskSource cannot change them. To change a setting, edit the env file (or run the script again) and restart the service. If you do set up HTTPS (`SLSKSOURCE_TLS_CERT` and `SLSKSOURCE_TLS_KEY`), Ether saves the settings you type in its plugin page, and those saved settings win over the env file.
 
 ## Add it to Ether
 
@@ -106,6 +56,39 @@ The token does not protect the play links (`/play/...`). They only serve files o
 - The log: `journalctl -u slsksource -n 30` (Docker: `docker compose logs slsksource`). A search shows a line `search "..."`.
 - A real test: in the Music plugin, search for an album that your other sources do not have. A first search can take 5 to 6 seconds.
 
+## Docker route
+
+This starts slskd and SlskSource together. You need Docker with the compose plugin. The compose file pins slskd to the released version `0.26.2` (not `latest`); raise it on purpose when you want a newer slskd.
+
+1. Make the settings file. This writes `.env` with a random slskd API key, slskd web password and SlskSource token, and your user and group numbers. It never overwrites an existing `.env`, and it does not print the secrets:
+
+   ```sh
+   ./scripts/make-env.sh
+   ```
+
+2. Open `.env` in an editor and fill in your Soulseek name and password (`SOULSEEK_USERNAME`, `SOULSEEK_PASSWORD`):
+
+   ```sh
+   nano .env
+   ```
+
+3. Make the folders the containers share, as your own user:
+
+   ```sh
+   mkdir -p data/slskd data/downloads data/incomplete data/slsksource
+   ```
+
+4. Start both:
+
+   ```sh
+   docker compose up -d --build
+   ```
+
+5. Check that both run: `docker compose ps`, then `curl http://127.0.0.1:7010/manifest.json`.
+6. The address for Ether is `http://127.0.0.1:7010/manifest.json?token=YOUR-TOKEN` (the `SLSKSOURCE_TOKEN` value in `.env`). Then follow "Add it to Ether" above. If Ether runs on another machine, see the notes in `.env.example`.
+
+The Docker route shares nothing on Soulseek: `docker-compose.yml` lists no shared folders.
+
 ## Something is wrong
 
 | What you see | Likely cause | What to do |
@@ -121,14 +104,19 @@ The token does not protect the play links (`/play/...`). They only serve files o
 | Searches find nothing | A rare album, or the search budget is used up, or slskd is not logged in | Try a more common album. Wait a few minutes. Check the health line above. |
 | The first play is slow | A search takes about 5 to 6 seconds, and a slow peer takes up to 20 seconds to start sending | Wait. SlskSource asks a second peer when the first stays silent. Slow starts are normal on Soulseek. |
 | The script says settings from a saved file win | `settings.json` in the state folder holds old settings | Delete `/var/lib/slsksource/settings.json` and restart the service. |
+| You changed `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_SLSKD_URL` or `SLSKSOURCE_DOWNLOADS_DIR` (or the docker `.env`) and Health still shows the old values | Once settings were saved through Ether (`/ether/configure`), the saved `settings.json` in the state folder wins over environment variables, which are read only when no valid file exists | Delete `/var/lib/slsksource/settings.json` (or `settings.json` in `SLSKSOURCE_STATE_DIR`) and restart the service, then set the options again in Ether. |
 
 ## Sharing
 
 slskd is a Soulseek client. On Soulseek people share folders with each other. slskd shares only the folders listed under `shares` in its own configuration (the slskd documentation says the list is empty by default). SlskSource never changes that list. If your downloads folder is on it, other people can fetch what you downloaded. To share nothing extra, keep the downloads and incomplete folders off the list. Be aware that some Soulseek users do not send files to people who share nothing, so a few downloads may be slower. The choice is yours, in slskd.
 
+## Why settings come from the env file
+
+Ether only sends a plugin its settings over HTTPS (a secure address). This setup uses plain HTTP on your own machine, so the settings are read from the env file instead, and the Ether settings page for SlskSource cannot change them. To change a setting, edit the env file (or run the script again) and restart the service. If you do set up HTTPS (`SLSKSOURCE_TLS_CERT` and `SLSKSOURCE_TLS_KEY`), Ether saves the settings you type in its plugin page, and those saved settings win over the env file.
+
 ## Settings reference
 
-The script and the Docker route write these for you. Set them in the env file (`/etc/slsksource/slsksource.env`; Docker: `docker-compose.yml` and `.env`). The service reads them when it starts. A value that is not understood or out of range is logged and the default is used. Time values look like `2.5s` or `2m`, or plain seconds.
+The script and the Docker route write these for you. Set them in the env file (`/etc/slsksource/slsksource.env`; Docker: `docker-compose.yml` and `.env`). The service reads them when it starts. A value that is not understood or out of range is logged and the default is used.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -144,15 +132,6 @@ The script and the Docker route write these for you. Set them in the env file (`
 | `SLSKSOURCE_STATE_DIR` | `/var/lib/slsksource` | Where `settings.json` and `releases.json` (the list of found releases) live. |
 | `SLSKSOURCE_TLS_CERT` | none | TLS certificate file. With the key, the service speaks HTTPS and Ether can deliver settings. |
 | `SLSKSOURCE_TLS_KEY` | none | TLS key file. |
-| `SLSKSOURCE_FIRST_ANSWER` | `2.5s` | How long a search waits before answering with what has arrived (0.2s to 10s). |
-| `SLSKSOURCE_SEARCH_WAIT` | `6s` | The longest one Soulseek search runs (1s to 60s). |
-| `SLSKSOURCE_SEARCH_QUIET` | `5s` | Quiet time before slskd calls a search done (0.5s to 30s). |
-| `SLSKSOURCE_CACHE_TTL` | `2m` | How long a search result is reused (5s to 1h). |
-| `SLSKSOURCE_SEARCH_BUDGET` | `24` | Searches sent to slskd per window, 1 to 200. Soulseek bans heavy searchers, so keep it low. |
-| `SLSKSOURCE_SEARCH_WINDOW` | `220s` | The window of that budget (10s to 1h). |
-| `SLSKSOURCE_ALT_START_AFTER` | `3s` | Ask the next peer as well when the first sent nothing this long (0.5s to 30s). |
-| `SLSKSOURCE_ALT_PARALLEL` | `2` | Peers asked at once for one file, 1 to 5. The first to send bytes wins. |
-| `SLSKSOURCE_PRESS_BUDGET` | `20s` | Total time one play may wait for its first byte (5s to 28s). |
 
 `SLSKSOURCE_MODEL_SEEDS` only widens a test. Ignore it.
 
@@ -184,11 +163,55 @@ The env file holds the API key and the token, so the script makes it readable by
 
 Use SlskSource only for music you have the right to have. What you download is your responsibility, and so is what you share. Laws differ by country. SlskSource is unofficial and is not affiliated with Soulseek or slskd.
 
+## Install by hand (advanced)
+
+Use this only if you do not want to use the script or Docker.
+
+1. Build the program: `go build -o slsksource ./cmd/slsksource`.
+2. Create a user and the folders, and install the program:
+
+   ```sh
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin slsksource
+   sudo install -d -o slsksource -g slsksource -m 700 /var/lib/slsksource
+   sudo install -d -m 755 /etc/slsksource
+   sudo install -m 755 slsksource /usr/local/bin/slsksource
+   ```
+
+3. Make the settings file `/etc/slsksource/slsksource.env` (mode 600, see `deploy/slsksource.env.example` and the settings table above). It needs at least `SLSKSOURCE_TOKEN`, `SLSKSOURCE_SLSKD_URL`, `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_DOWNLOADS_DIR` and `SLSKSOURCE_INCOMPLETE_DIR`.
+4. Let the service user read slskd's download folders (add it to the group that owns them: `sudo usermod -aG GROUP slsksource`).
+5. Copy `deploy/slsksource.service` to `/etc/systemd/system/`, change its `SupplementaryGroups=` line to that group (or delete the line), then `sudo systemctl enable --now slsksource`.
+
+The unit file, as it is in `deploy/slsksource.service`:
+
+```ini
+[Unit]
+Description=SlskSource (Ether last-resort Soulseek music source plugin)
+After=network-online.target slskd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=slsksource
+Group=slsksource
+SupplementaryGroups=slskd
+EnvironmentFile=/etc/slsksource/slsksource.env
+ExecStart=/usr/local/bin/slsksource
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/slsksource
+ReadOnlyPaths=/etc/slsksource
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
+```
+
 ## For developers
 
-- Build: `go build -o slsksource ./cmd/slsksource`. Tests: `go vet ./...` and `go test ./...` (the `internal/serve` tests model slow peers in real time and take several minutes).
-- The manifest is `cmd/slsksource/manifest.json`, embedded in the binary. It declares the `stream_source` capability for music (Newznab category 3000) and the secret `slskdApiKey`.
-- Routes: `GET /ether/search`, `GET /ether/files/{id}`, `GET /ether/open/{id}`, `GET /play/{id}/{n}`, `GET /ether/health`, `GET /manifest.json`. Calls under `/ether/` need the token when one is set (header `X-Ether-Plugin-Credential` or query `token`).
-- Search: one query goes out as up to three Soulseek searches side by side. Releases are folders of one user, named "Artist - Album [FORMAT]". When a file is gone (every known peer sent nothing and no other copy exists), open answers HTTP 410 and Ether asks another source.
+Build and test commands, the manifest and the routes are in [docs/development.md](docs/development.md).
 
 License: GPL-3.0-only.

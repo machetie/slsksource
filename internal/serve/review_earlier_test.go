@@ -97,6 +97,7 @@ func TestZDPrev3StaleRecordRace(t *testing.T) {
 
 // finding 4: frozen InProgress record / stale Succeeded record must not reset the count.
 func TestZDPrev4FrozenAndStale(t *testing.T) {
+	t.Parallel()
 	for _, rec := range []slskd.Transfer{
 		{State: "InProgress", BytesTransferred: 5000},
 		{State: "Completed, Succeeded", BytesTransferred: 100000},

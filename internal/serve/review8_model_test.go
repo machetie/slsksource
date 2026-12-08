@@ -433,7 +433,7 @@ func zlSeeds(t *testing.T, from, n int64, live bool) {
 	base := runtime.NumGoroutine()
 	var mu sync.Mutex
 	bad := 0
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, 32)
 	var wg sync.WaitGroup
 	for sd := from; sd < from+n; sd++ {
 		wg.Add(1)

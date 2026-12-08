@@ -72,6 +72,7 @@ func TestZHFarRangeBlamesDeliverer(t *testing.T) {
 // H2: rescuer cancelled, waiters stay or leave in every combination. One search at a time,
 // found user asked exactly once, pass ends once, nothing left running.
 func TestZHRescueOrderings(t *testing.T) {
+	t.Parallel()
 	for _, nWait := range []int{0, 1, 3} {
 		for _, leaveMask := range []int{0, 1, 2, 3, 7} {
 			for _, rescuerLeaves := range []bool{false, true} {

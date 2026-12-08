@@ -61,6 +61,7 @@ func ziState(s *Server, user string) (started, unsure, asking bool, tried, bad i
 // B1: the late test. A user that wrote a few bytes during the rescue search and then died:
 // the play must fail exactly once (failures 1, one cool-down), a asked once, however many requests.
 func TestZILateThenDies(t *testing.T) {
+	t.Parallel()
 	for _, nreq := range []int{1, 2, 4} {
 		for rep := 0; rep < 3; rep++ {
 			s, f, clk, _, inc := tsetup(t)
