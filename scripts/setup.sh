@@ -26,6 +26,10 @@ DOWNLOADS_DIR="${SLSKSOURCE_DOWNLOADS_DIR:-}"
 INCOMPLETE_DIR="${SLSKSOURCE_INCOMPLETE_DIR:-}"
 LISTEN="${SLSKSOURCE_LISTEN:-}"
 TOKEN="${SLSKSOURCE_TOKEN:-}"
+# Package route (an .etherpkg installed in Ether): the service dials Ether and pairs with a one-use code.
+ETHER_URL="${SLSKSOURCE_ETHER_URL:-}"
+PAIRING_CODE="${ETHER_PAIRING_CODE:-}"
+PAIR_WAIT_SECS="${SETUP_PAIR_WAIT_SECS:-30}"
 
 SERVICE_USER=slsksource
 
@@ -33,7 +37,8 @@ usage() {
 	cat <<USAGE
 Usage: $PROG [options]
 
-Installs SlskSource as a systemd service and prints the address to paste into Ether.
+Installs SlskSource as a systemd service. Without --ether-url it prints the address to paste
+into Ether; with it, the service pairs with an Ether that has the SlskSource package installed.
 Run it as root. It asks for what it needs; every question can be answered up front.
 
   --binary PATH          use this slsksource binary (default: ./slsksource next to the
@@ -46,6 +51,12 @@ Run it as root. It asks for what it needs; every question can be answered up fro
   --incomplete-dir DIR   slskd's unfinished downloads (env SLSKSOURCE_INCOMPLETE_DIR)
   --ether-host HOST      Ether runs on ANOTHER machine: the name or address of THIS
                          machine as Ether sees it
+  --ether-url URL        package route: the address of Ether (for example
+                         http://192.168.1.20:8096); the service dials in and pairs
+                         (env SLSKSOURCE_ETHER_URL)
+  --pairing-code CODE    the one-use code from Ether > Plugins > SlskSource > Pair
+                         (env ETHER_PAIRING_CODE). Not needed on a second run: the
+                         saved credential is kept
   --listen ADDR          listen address (default 127.0.0.1:7010; with --ether-host
                          0.0.0.0:7010)
   --non-interactive      never ask; fail if something is missing
@@ -71,6 +82,8 @@ while [ $# -gt 0 ]; do
 	--downloads-dir) DOWNLOADS_DIR=${2:?}; shift 2 ;;
 	--incomplete-dir) INCOMPLETE_DIR=${2:?}; shift 2 ;;
 	--ether-host) ETHER_HOST=${2:?}; shift 2 ;;
+	--ether-url) ETHER_URL=${2:?}; shift 2 ;;
+	--pairing-code) PAIRING_CODE=${2:?}; shift 2 ;;
 	--listen) LISTEN=${2:?}; shift 2 ;;
 	--prefix) PREFIX=${2:?}; shift 2 ;;
 	--no-systemd) NO_SYSTEMD=1; shift ;;
@@ -164,6 +177,8 @@ if [ "$UNINSTALL" = 1 ]; then
 		systemctl daemon-reload || true
 	fi
 	rm -f "$BIN_PATH" "$BIN_PATH".new
+	# The credential Ether gave when the package paired; the service user's state folder may stay.
+	rm -f "$STATE_DIR/credential"
 	MADE_USER=$(grep -c '^user$' "$MARKER" 2>/dev/null || true)
 	MADE_STATE=$(grep -c '^state$' "$MARKER" 2>/dev/null || true)
 	rm -rf "$ETC_DIR"
@@ -296,6 +311,29 @@ downloads can be slower. That is your choice to make in slskd, not here.
 SHARE
 fi
 
+# ---- 2b. how is SlskSource added to Ether ----
+[ -n "$ETHER_URL" ] || ETHER_URL=$(env_get SLSKSOURCE_ETHER_URL)
+if [ -z "$ETHER_URL" ] && [ -z "$PAIRING_CODE" ] && interactive; then
+	say ""
+	say "How do you add SlskSource to Ether?"
+	say "  1) I installed the package in Ether (Plugins > Add > upload the .etherpkg)"
+	say "  2) I will paste an address into Ether"
+	ROUTE=2
+	ask ROUTE "Choose 1 or 2:" "2"
+	if [ "$ROUTE" = 1 ]; then
+		ask ETHER_URL "Address of Ether, for example http://192.168.1.20:8096:" ""
+		ask_secret PAIRING_CODE "Pairing code from Ether (Plugins > SlskSource > Pair; typing is hidden, leave empty if already paired):"
+	fi
+fi
+if [ -n "$PAIRING_CODE" ] && [ -z "$ETHER_URL" ]; then
+	die "--pairing-code needs --ether-url (the address of Ether)."
+fi
+if [ -n "$ETHER_URL" ]; then
+	case "$ETHER_URL" in http://* | https://*) ;; *) die "the Ether address must start with http:// or https:// (got: $ETHER_URL)" ;; esac
+	ETHER_URL=${ETHER_URL%/}
+	case "$PAIRING_CODE" in *[!A-Za-z0-9_-]*) die "the pairing code has characters a code never has. Copy it again from Ether." ;; esac
+fi
+
 # ---- 3. where does Ether run ----
 if [ -z "$ETHER_HOST" ] && [ -z "$LISTEN" ] && interactive; then
 	if ! confirm "Does Ether run on THIS machine?" y; then
@@ -365,7 +403,7 @@ chmod 0755 "$BIN_PATH.new"
 mv -f "$BIN_PATH.new" "$BIN_PATH"
 
 # ---- 6. env file, mode 0600. Our keys are rewritten; any other line is kept. ----
-MANAGED="SLSKSOURCE_LISTEN SLSKSOURCE_TOKEN SLSKSOURCE_STATE_DIR SLSKSOURCE_PUBLIC_URL SLSKSOURCE_SLSKD_URL SLSKSOURCE_SLSKD_API_KEY SLSKSOURCE_DOWNLOADS_DIR SLSKSOURCE_INCOMPLETE_DIR"
+MANAGED="SLSKSOURCE_ETHER_URL ETHER_PAIRING_CODE SLSKSOURCE_LISTEN SLSKSOURCE_TOKEN SLSKSOURCE_STATE_DIR SLSKSOURCE_PUBLIC_URL SLSKSOURCE_SLSKD_URL SLSKSOURCE_SLSKD_API_KEY SLSKSOURCE_DOWNLOADS_DIR SLSKSOURCE_INCOMPLETE_DIR"
 NEW_ENV=$(mktemp "$ETC_DIR/.env.XXXXXX")
 chmod 0600 "$NEW_ENV"
 {
@@ -379,6 +417,8 @@ chmod 0600 "$NEW_ENV"
 			[ "$skip" = 1 ] || printf '%s\n' "$line"
 		done <"$ENV_FILE"
 	fi
+	[ -z "$ETHER_URL" ] || say "SLSKSOURCE_ETHER_URL=$ETHER_URL"
+	[ -z "$PAIRING_CODE" ] || say "ETHER_PAIRING_CODE=$PAIRING_CODE"
 	say "SLSKSOURCE_LISTEN=$LISTEN"
 	say "SLSKSOURCE_TOKEN=$TOKEN"
 	say "SLSKSOURCE_STATE_DIR=$SERVICE_STATE_DIR"
@@ -395,6 +435,13 @@ say "Wrote $ENV_FILE (readable by root only)."
 if [ -f "$STATE_DIR/settings.json" ]; then
 	warn "$STATE_DIR/settings.json exists. Settings saved there win over the env file. If you changed the slskd address or key just now, remove that file: rm $STATE_DIR/settings.json"
 fi
+
+# A new code means a new pairing: the old saved credential would win over it.
+if [ -n "$PAIRING_CODE" ] && [ -f "$STATE_DIR/credential" ]; then
+	rm -f "$STATE_DIR/credential"
+	say "Removed the old saved pairing; the new code will be used."
+fi
+START_TS=$(date '+%Y-%m-%d %H:%M:%S')
 
 # ---- 7. start ----
 if [ "$NO_SYSTEMD" = 1 ]; then
@@ -481,7 +528,69 @@ case "$HEALTH" in
 *) warn "Health check says: ${HEALTH:-no answer}. Fix what it names (the README table 'Something is wrong' helps), then run this script again." ;;
 esac
 
+# ---- 8b. pairing ----
+# service_log prints what the service logged since it was started here.
+service_log() {
+	if [ "$NO_SYSTEMD" = 1 ]; then
+		cat "$LOG_FILE" 2>/dev/null || true
+	else
+		journalctl -u slsksource.service --since "$START_TS" --no-pager 2>/dev/null || true
+	fi
+}
+PAIRED=0
+if [ -n "$ETHER_URL" ]; then
+	i=0
+	RESULT=""
+	while [ "$i" -lt "$PAIR_WAIT_SECS" ]; do
+		LOG=$(service_log)
+		case "$LOG" in
+		*"paired with Ether"*) RESULT=paired; break ;;
+		*"refused the pairing code"*) RESULT=refused; break ;;
+		*"waiting for a pairing code"*) RESULT=nocode; break ;;
+		esac
+		i=$((i + 1))
+		sleep 1
+	done
+	case "$RESULT" in
+	paired)
+		PAIRED=1
+		say "Paired with Ether at $ETHER_URL."
+		# The code is spent: do not keep it in the env file.
+		if [ -n "$PAIRING_CODE" ]; then
+			NEW_ENV=$(mktemp "$ETC_DIR/.env.XXXXXX")
+			chmod 0600 "$NEW_ENV"
+			grep -v '^ETHER_PAIRING_CODE=' "$ENV_FILE" >"$NEW_ENV" || true
+			mv -f "$NEW_ENV" "$ENV_FILE"
+			chmod 0600 "$ENV_FILE"
+		fi ;;
+	refused) warn "Ether refused the pairing code. Codes work once and expire: press Pair in Ether again and run this script with the new code (--pairing-code)." ;;
+	nocode) warn "SlskSource is waiting for a pairing code. In Ether press Pair (Plugins > SlskSource), then run this script again with --ether-url $ETHER_URL --pairing-code CODE." ;;
+	*) warn "no answer from Ether at $ETHER_URL within $PAIR_WAIT_SECS seconds. Check the address, then see: journalctl -u slsksource -n 30" ;;
+	esac
+fi
+
 # ---- 9. what to do next ----
+if [ -n "$ETHER_URL" ]; then
+	if [ "$LOOPBACK" = 1 ]; then
+		STEP2='Open SlskSource in the plugin list > Permissions (On your network) and allow the local host 127.0.0.1, so Ether may fetch the play links.'
+	else
+		STEP2="Open SlskSource in the plugin list > Permissions (On your network) and allow the local host $ETHER_HOST."
+	fi
+	cat <<DONE
+
+SlskSource is installed ($([ "$PAIRED" = 1 ] && echo "paired with Ether" || echo "NOT paired yet, see above")).
+
+Next, in Ether:
+  1. Open SlskSource in the plugin list and enable it if it is off.
+  2. $STEP2
+  3. Make sure your Music plugin is a version that plays releases from source plugins.
+  4. Search for an album in the Music plugin. See "Is it working?" in the README.
+
+To remove it again:  sudo $0 --uninstall
+DONE
+	[ "$PAIRED" = 1 ] || exit 1
+	exit 0
+fi
 if [ "$LOOPBACK" = 1 ]; then
 	STEP2='Open SlskSource in the plugin list > Permissions (On your network) and allow the local host 127.0.0.1.'
 else

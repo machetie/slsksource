@@ -39,6 +39,24 @@ jobs:
       - name: ShellCheck
         run: shellcheck scripts/*.sh
 
+  etherpkg:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Downloads the stock Ether CLI (checked against the release's checksums.txt and a
+      # sha256 pinned in the script), runs "plugin check" and "plugin pack", and fails if
+      # the package holds a Go file.
+      - name: Pack the .etherpkg
+        run: scripts/pack-etherpkg.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: etherpkg
+          path: dist/*.etherpkg
+          if-no-files-found: error
+
   setup-script:
     timeout-minutes: 15
     runs-on: ubuntu-latest
@@ -92,6 +110,28 @@ jobs:
           diff "$RUNNER_TEMP/token1" "$RUNNER_TEMP/token2"
           [ "$(sudo stat -c %a /etc/slsksource/slsksource.env)" = 600 ]
 
+      - name: Start a fake Ether
+        run: |
+          nohup python3 scripts/testdata/fake_ether.py 18931 CI-CODE >"$RUNNER_TEMP/fake-ether.log" 2>&1 &
+          sleep 1
+
+      - name: Pair with the fake Ether through setup.sh
+        run: |
+          sudo scripts/setup.sh --non-interactive --binary "$RUNNER_TEMP/slsksource" \
+            --slskd-url http://127.0.0.1:5030 --slskd-key ci-test-key \
+            --downloads-dir /srv/slsk/downloads --incomplete-dir /srv/slsk/incomplete \
+            --ether-url http://127.0.0.1:18931 --pairing-code CI-CODE
+          [ "$(sudo stat -c %a /var/lib/slsksource/credential)" = 600 ]
+          ! sudo grep -q '^ETHER_PAIRING_CODE=' /etc/slsksource/slsksource.env
+
+      - name: Run it again without a code (saved pairing kept)
+        run: |
+          sudo scripts/setup.sh --non-interactive --binary "$RUNNER_TEMP/slsksource" \
+            --slskd-url http://127.0.0.1:5030 --slskd-key ci-test-key \
+            --downloads-dir /srv/slsk/downloads --incomplete-dir /srv/slsk/incomplete \
+            --ether-url http://127.0.0.1:18931
+          sudo test -f /var/lib/slsksource/credential
+
       - name: Uninstall
         run: |
           sudo scripts/setup.sh --uninstall --non-interactive --yes
@@ -99,6 +139,7 @@ jobs:
           [ ! -e /etc/systemd/system/slsksource.service ]
           [ ! -e /etc/slsksource ]
           [ ! -e /usr/local/bin/slsksource ]
+          [ ! -e /var/lib/slsksource/credential ]
           ! id slsksource
 
       - name: Service log on failure

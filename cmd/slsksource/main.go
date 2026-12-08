@@ -159,6 +159,10 @@ func main() {
 	}
 
 	useTLS := proc.TLSCert != "" && proc.TLSKey != ""
+	tunnel := proc.EtherURL != ""
+	if err := checkTunnelPlayBase(tunnel, proc.Listen, proc.PublicURL, useTLS); err != nil {
+		log.Fatalf("slsksource: %v", err)
+	}
 	if _, err := playBaseFor(proc.Listen, proc.PublicURL, "x", useTLS); err != nil && proc.PublicURL != "" {
 		log.Fatalf("slsksource: %v", err)
 	}
@@ -249,7 +253,7 @@ func main() {
 						log.Printf("slsksource: open %s: %v", req.StreamID, err)
 					}
 				}(file)
-				playBase, err := playBaseFor(proc.Listen, proc.PublicURL, hostOf(c.Headers), useTLS)
+				playBase, err := playBaseFor(proc.Listen, proc.PublicURL, requestHostFor(tunnel, c.Headers), useTLS)
 				if err != nil {
 					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusInternalServerError, "misconfigured", err.Error())
 				}
@@ -268,6 +272,10 @@ func main() {
 			},
 		},
 	})
+
+	if tunnel {
+		go connectEther(ctx, plugin, proc.EtherURL, proc.StateDir, 10*time.Second)
+	}
 
 	mux := http.NewServeMux()
 	static := func(contentType string, body []byte) http.HandlerFunc {
@@ -308,6 +316,10 @@ func main() {
 	if proc.TLSCert != "" && proc.TLSKey != "" {
 		log.Printf("slsksource %s listening on https://%s", man.Version, proc.Listen)
 		err = srv.ListenAndServeTLS(proc.TLSCert, proc.TLSKey)
+	} else if tunnel {
+		// Settings arrive over the tunnel; plain HTTP here only serves play links.
+		log.Printf("slsksource %s listening on http://%s (play links; settings come from Ether over the tunnel)", man.Version, proc.Listen)
+		err = srv.ListenAndServe()
 	} else {
 		log.Printf("slsksource %s listening on http://%s (no TLS: Ether cannot deliver settings; using SLSKSOURCE_* variables)", man.Version, proc.Listen)
 		err = srv.ListenAndServe()

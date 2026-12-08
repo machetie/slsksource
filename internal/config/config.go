@@ -28,6 +28,11 @@ type Process struct {
 	// (header X-Ether-Plugin-Credential or query parameter token). Empty: only
 	// loopback callers may change settings.
 	Token string
+	// EtherURL (SLSKSOURCE_ETHER_URL, else ETHER_URL) is Ether's own address.
+	// When set, the service also dials Ether (pairing code in
+	// ETHER_PAIRING_CODE, saved credential in StateDir): the route for a plugin
+	// installed from an .etherpkg. Empty: URL install only, as before.
+	EtherURL string
 }
 
 func LoadProcess() Process {
@@ -38,6 +43,7 @@ func LoadProcess() Process {
 		StateDir:  env("SLSKSOURCE_STATE_DIR", "/var/lib/slsksource"),
 		PublicURL: env("SLSKSOURCE_PUBLIC_URL", ""),
 		Token:     env("SLSKSOURCE_TOKEN", ""),
+		EtherURL:  env("SLSKSOURCE_ETHER_URL", env("ETHER_URL", "")),
 	}
 }
 

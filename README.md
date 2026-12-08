@@ -17,6 +17,27 @@ This is an unofficial project. It is not affiliated with Soulseek or slskd.
 
 slskd and SlskSource must run on the same machine, because SlskSource plays the file slskd is still writing.
 
+## Install from the package
+
+This is the easiest route for friends. You need the package (a `.etherpkg` file) and this repository on the machine that runs slskd.
+
+1. Download `community.slsksource-<version>.etherpkg` from the latest release: <https://github.com/machetie/slsksource/releases/latest>. Install slskd and log it in to Soulseek first (see the script route below, steps 1 and 2).
+2. In Ether, open Plugins, choose Add, and upload the `.etherpkg`. Enable the plugin. Until its program is connected, Ether says "It runs as its own program, and that program is not connected". That is expected.
+3. Open SlskSource in the plugin list and press Pair. Copy the one-use code it shows.
+4. On the machine that runs slskd, from this repository (the program file next to it, or Go installed), run:
+
+   ```sh
+   sudo ./scripts/setup.sh --ether-url http://<ether>:<port> --pairing-code <code>
+   ```
+
+   It asks for the slskd address and API key as usual, installs and starts the service, and waits up to 30 seconds for "Paired with Ether". When Ether runs on another machine, add `--ether-host <address of this machine>`.
+5. In Ether, open SlskSource > permissions ("On your network") and allow the local host `127.0.0.1` (when Ether runs on another machine: the address you gave with `--ether-host`), so Ether may fetch play links.
+6. Press Test on the SlskSource page. It should say Ready.
+
+The code works once and expires. After pairing, the service keeps a saved credential in its state folder (`/var/lib/slsksource/credential`) and reconnects by itself after a restart; run the script again without `--pairing-code` and the saved pairing is kept. To pair again, press Pair in Ether and run the script with the new code. `--uninstall` removes the saved credential.
+
+Settings you save on the plugin page in Ether reach the service through this connection (no HTTPS needed); the env file still supplies them until you do.
+
 ## Install with the script (Linux with systemd)
 
 This is the main route. Do these steps in order.
@@ -35,8 +56,9 @@ This is the main route. Do these steps in order.
 
 Useful script options: `--binary PATH` (use a ready program file), `--ether-host ADDRESS` (Ether runs on another machine), `--non-interactive`, `--uninstall`. Run `./scripts/setup.sh --help` for all of them.
 
-## Add it to Ether
+## Other way: add by address
 
+Use this when you did not install the package. 
 1. In Ether, open Plugins and choose Add plugin.
 2. Paste the address the script printed (it ends in `?token=` and a long string). Switch on "Allow local network address" in the Add plugin dialog: without it Ether 0.3.30 refuses an address on your own network and only says "Something went wrong". Confirm.
 3. Open SlskSource in the plugin list and go to its permissions ("On your network"). Allow the local host `127.0.0.1`. In a clean test with Ether 0.3.30 the health check showed Ready without this, so it is not needed to add the plugin. It may still be needed for play links that point to this machine, so allow it when SlskSource and Ether run on the same machine. Skip this step if SlskSource listens on another address.
@@ -93,6 +115,8 @@ The Docker route shares nothing on Soulseek: `docker-compose.yml` lists no share
 
 | What you see | Likely cause | What to do |
 | --- | --- | --- |
+| Ether says "It runs as its own program, and that program is not connected" (waiting for its program) | The service is not running, or it has not been paired | Check `systemctl status slsksource` and `journalctl -u slsksource -n 30`. If it says "waiting for a pairing code", press Pair in Ether and run `setup.sh --ether-url ... --pairing-code ...` again. |
+| The script or the log says Ether refused the pairing code | Codes work once and expire | Press Pair in Ether again and run the script with the new code. |
 | Ether says "Something went wrong" when you add the address | "Allow local network address" is off in the Add plugin dialog | Turn it on and add the plugin again. |
 | After `--uninstall` Ether shows the plugin as an error (`remote: plugin request failed`) | The service is gone, the plugin is still listed | Remove the plugin in Ether. |
 | The script says slskd "refused the API key" | Wrong key, or the key has the wrong rights | Copy the key again from slskd's configuration. It must be allowed to search and download. |
@@ -129,6 +153,8 @@ The script and the Docker route write these for you. Set them in the env file (`
 | `SLSKSOURCE_LISTEN` | `127.0.0.1:7010` | Address and port the service listens on. |
 | `SLSKSOURCE_TOKEN` | none | Password that every call from Ether must carry (the `?token=` in the plugin address). Without it, only the same machine may save settings, and anyone who can reach the port can search and start downloads. Always set it when the service listens on more than loopback. |
 | `SLSKSOURCE_PUBLIC_URL` | none | The address Ether uses to reach the service, for example `http://192.168.1.20:7010` (must start with `http://` or `https://`; the service refuses to start on anything else). When set, it is used for every play link. When not set, play links use the listen address if it names a host, and for a wildcard listen (`0.0.0.0`, `[::]` or just a port) the host the request from Ether arrived with. Set it when Ether reaches the service through another name or address than the one the service listens on, for example in Docker. |
+| `SLSKSOURCE_ETHER_URL` (or `ETHER_URL`) | none | Address of Ether, for the package route: the service dials Ether and pairs with the one-use code in `ETHER_PAIRING_CODE`. With it, a wildcard `SLSKSOURCE_LISTEN` needs `SLSKSOURCE_PUBLIC_URL`. |
+| `ETHER_PAIRING_CODE` | none | The one-use code from Ether > Plugins > SlskSource > Pair. After a successful pairing the credential is saved in the state folder and the code is not needed again. |
 | `SLSKSOURCE_STATE_DIR` | `/var/lib/slsksource` | Where `settings.json` and `releases.json` (the list of found releases) live. |
 | `SLSKSOURCE_TLS_CERT` | none | TLS certificate file. With the key, the service speaks HTTPS and Ether can deliver settings. |
 | `SLSKSOURCE_TLS_KEY` | none | TLS key file. |
