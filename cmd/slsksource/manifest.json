@@ -1,6 +1,6 @@
 {
   "id": "community.slsksource",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "name": "SlskSource",
   "description": "Finds music on Soulseek through your own slskd when no other source has it.",
   "types": ["other"],
@@ -12,8 +12,14 @@
     "capabilities": ["stream_source"],
     "summary": "Finds music on Soulseek through your own slskd when no other source has it.",
     "license": "GPL-3.0-only",
+    "repo": "https://github.com/machetie/slsksource",
     "icon": "assets/icon.svg",
     "runtime": { "kind": "remote" },
+    "sidecar": {
+      "download": "https://github.com/machetie/slsksource/releases/latest",
+      "command": "sudo ./scripts/setup.sh --ether-url <your Ether address> --pairing-code <code>",
+      "docs": "https://github.com/machetie/slsksource#readme"
+    },
     "health": { "interval": "60s" },
     "permissions": { "secrets": ["slskdApiKey"] },
     "settings": { "$ref": "settings.schema.json" },
