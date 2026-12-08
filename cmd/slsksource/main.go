@@ -316,6 +316,10 @@ func main() {
 	if proc.TLSCert != "" && proc.TLSKey != "" {
 		log.Printf("slsksource %s listening on https://%s", man.Version, proc.Listen)
 		err = srv.ListenAndServeTLS(proc.TLSCert, proc.TLSKey)
+	} else if tunnel {
+		// Settings arrive over the tunnel; plain HTTP here only serves play links.
+		log.Printf("slsksource %s listening on http://%s (play links; settings come from Ether over the tunnel)", man.Version, proc.Listen)
+		err = srv.ListenAndServe()
 	} else {
 		log.Printf("slsksource %s listening on http://%s (no TLS: Ether cannot deliver settings; using SLSKSOURCE_* variables)", man.Version, proc.Listen)
 		err = srv.ListenAndServe()
