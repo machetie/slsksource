@@ -4,6 +4,16 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## 0.3.0 (unreleased)
+
+- Package install with pairing: `ETHER_URL` (or `SLSKSOURCE_ETHER_URL`) and `ETHER_PAIRING_CODE` make the service dial Ether's tunnel
+  and pair; the credential is saved in the state folder and reused after a restart. The HTTP server keeps running, so the
+  add-by-address route is unchanged. With `ETHER_URL` set, a wildcard listen address needs `SLSKSOURCE_PUBLIC_URL`.
+- The manifest has a `sidecar` block (download, command, docs) and `repo`.
+- `scripts/setup.sh --ether-url URL --pairing-code CODE` installs for the package route and waits for the pairing;
+  `--uninstall` also removes the saved credential.
+- CI builds the `.etherpkg` (`scripts/pack-etherpkg.sh`, stock Ether 0.3.32 CLI checked by sha256) and the release attaches it.
+
 ## 0.2.0 (unreleased)
 
 - README now leads with the script route, Docker second (using `scripts/make-env.sh`), the by-hand route last; developer notes moved to `docs/development.md`.
