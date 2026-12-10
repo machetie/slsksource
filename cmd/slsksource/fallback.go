@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -56,6 +57,12 @@ type softChecker interface {
 	CoolingSoft(user string, f library.File) bool
 }
 
+// quickCooler is Cooling without the blocking look at slskd's records, for the
+// open route.
+type quickCooler interface {
+	CoolingQuick(user string, f library.File) (string, bool)
+}
+
 type budgeter interface {
 	PressBudget() time.Duration
 	SearchTime(ctx context.Context, want time.Duration) (time.Duration, bool)
@@ -68,6 +75,8 @@ type fallback struct {
 	// users skip names.
 	find func(ctx context.Context, release string, f library.File, skip func(user string) bool) ([]library.Copy, error)
 	now  func() time.Time
+	// budget replaces pressDeadline when set (tests).
+	budget time.Duration
 
 	mu   sync.Mutex
 	subs map[string]*substitute
@@ -95,7 +104,20 @@ const (
 	// subSent is how recently before the move the replaced copy must have
 	// sent bytes for that refusal to apply.
 	subSent = 2 * time.Minute
+	// pressDeadline is the one deadline of a press from the first byte: every
+	// attempt and every search for another copy shares it, so the answer
+	// starts before Ether's open budget (about 30 s) is spent. It ends once
+	// body bytes flow: a song being sent is not cut.
+	pressDeadline = 26 * time.Second
 )
+
+type deadlineKey struct{}
+
+// playDeadline is the time a press must start answering by, if it has one.
+func playDeadline(ctx context.Context) (time.Time, bool) {
+	d, ok := ctx.Value(deadlineKey{}).(time.Time)
+	return d, ok
+}
 
 type substitute struct {
 	mu    sync.Mutex // held while another copy is being looked for
@@ -105,6 +127,7 @@ type substitute struct {
 	none  time.Time     // when no other copy was found (or the search failed)
 	noneT time.Duration // how long none is believed
 	used  time.Time
+	busy  int // requests holding the entry (guarded by fb.mu)
 
 	sent     time.Time // when a copy last sent body bytes to a listener
 	replaced time.Time // sent as it was when the substitute was chosen
@@ -114,6 +137,13 @@ type substitute struct {
 // hopeless is whether "no other copy" is still believed. fb.mu is held.
 func (e *substitute) hopeless(now time.Time) bool {
 	return !e.none.IsZero() && now.Sub(e.none) < e.noneT
+}
+
+func (fb *fallback) playFor() time.Duration {
+	if fb.budget > 0 {
+		return fb.budget
+	}
+	return pressDeadline
 }
 
 func (fb *fallback) clock() time.Time {
@@ -131,7 +161,12 @@ func (fb *fallback) entry(user string, f library.File) *substitute {
 		fb.subs = map[string]*substitute{}
 	}
 	for k, v := range fb.subs {
-		if now.Sub(v.used) > subKeep {
+		if now.Sub(v.used) <= subKeep || v.busy > 0 {
+			continue
+		}
+		// Not one in use: a search holds e.mu.
+		if v.mu.TryLock() {
+			v.mu.Unlock()
 			delete(fb.subs, k)
 		}
 	}
@@ -191,8 +226,16 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 	// The search is not the listener's to cut short: what it finds serves
 	// the next request too.
 	findFor := subFind
+	if dl, ok := playDeadline(ctx); ok {
+		left := time.Until(dl)
+		if left <= 0 {
+			log.Printf("slsksource: %s: the press has no time left for another copy; no search", path.Base(f.Path))
+			return "", library.File{}, false
+		}
+		findFor = min(findFor, left)
+	}
 	if b, ok := fb.player.(budgeter); ok {
-		d, fits := b.SearchTime(ctx, subFind)
+		d, fits := b.SearchTime(ctx, findFor)
 		if !fits {
 			log.Printf("slsksource: %s: no time left for another copy; no search", path.Base(f.Path))
 			return "", library.File{}, false
@@ -242,7 +285,7 @@ func (fb *fallback) next(ctx context.Context, user, release string, f library.Fi
 // settled is the copy that answers for f now, after going back to the file
 // itself when the copy that stood in has failed too and the file may be had
 // again.
-func (fb *fallback) settled(user string, f library.File, mayMove bool) (string, library.File) {
+func (fb *fallback) settled(user string, f library.File, mayMove, quick bool) (string, library.File) {
 	cu, cf := fb.current(user, f)
 	if cu != user || cf.Remote != f.Remote {
 		if mayMove && fb.pinOver(user, f) {
@@ -250,13 +293,22 @@ func (fb *fallback) settled(user string, f library.File, mayMove bool) (string, 
 			// long enough: ask for the file itself again.
 			return fb.release(user, f)
 		}
-		if _, dead := fb.player.Cooling(cu, cf); dead {
-			if _, still := fb.player.Cooling(user, f); !still {
+		if _, dead := fb.cooling(cu, cf, quick); dead {
+			if _, still := fb.cooling(user, f, quick); !still {
 				return fb.back(user, f, cu, cf)
 			}
 		}
 	}
 	return cu, cf
+}
+
+// cooling is Cooling; quick leaves the look at slskd's records to the
+// background when the player can.
+func (fb *fallback) cooling(user string, f library.File, quick bool) (string, bool) {
+	if qc, ok := fb.player.(quickCooler); ok && quick {
+		return qc.CoolingQuick(user, f)
+	}
+	return fb.player.Cooling(user, f)
 }
 
 // pinOver is whether the substitute for f should stop standing in: the file
@@ -300,7 +352,10 @@ func (fb *fallback) back(user string, f library.File, dead string, dfile library
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
 	if e.user == dead && e.file.Remote == dfile.Remote {
-		e.tried[dead] = true
+		// Back at the file itself: users that failed before the dead copy
+		// may be tried again later; the dead one stays out.
+		e.tried = map[string]bool{user: true, dead: true}
+		e.none = time.Time{}
 		e.user, e.file = "", library.File{}
 	}
 	if e.user != "" {
@@ -331,6 +386,8 @@ type sentWriter struct {
 	e      *substitute
 	status int
 	last   time.Time
+	// onBytes runs when the first body bytes go out.
+	onBytes func()
 }
 
 func (s *sentWriter) WriteHeader(code int) {
@@ -345,6 +402,9 @@ func (s *sentWriter) Write(b []byte) (int, error) {
 		s.status = http.StatusOK
 	}
 	if len(b) > 0 && (s.status == http.StatusOK || s.status == http.StatusPartialContent) {
+		if s.onBytes != nil {
+			s.onBytes()
+		}
 		// Once a second is often enough for windows counted in seconds.
 		if now := s.fb.clock(); s.last.IsZero() || now.Sub(s.last) >= time.Second {
 			s.last = now
@@ -373,7 +433,16 @@ func fromStart(r *http.Request) bool {
 // Play answers a request for f, with another copy of the song when f itself
 // cannot be had and nothing of it has been sent.
 func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release string, f library.File) {
-	cu, cf := fb.settled(user, f, fromStart(r))
+	hold := fb.entry(user, f)
+	fb.mu.Lock()
+	hold.busy++
+	fb.mu.Unlock()
+	defer func() {
+		fb.mu.Lock()
+		hold.busy--
+		fb.mu.Unlock()
+	}()
+	cu, cf := fb.settled(user, f, fromStart(r), false)
 	if !fromStart(r) && fb.held(user, f) {
 		http.Error(w, "the song has just moved to another copy; start it again from the first byte", http.StatusBadGateway)
 		return
@@ -394,16 +463,38 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 		// the file waits as it always did.
 		ctx = serve.WithBudget(ctx, b.PressBudget())
 	}
+	var deadline time.Time
+	if fromStart(r) {
+		deadline = time.Now().Add(fb.playFor())
+		ctx = context.WithValue(ctx, deadlineKey{}, deadline)
+	}
 	r = r.WithContext(ctx)
 	for n := 0; ; n++ {
-		answered, err := fb.player.Attempt(&sentWriter{ResponseWriter: w, fb: fb, e: fb.entry(user, f)}, r, cu, cf)
+		sw := &sentWriter{ResponseWriter: w, fb: fb, e: hold}
+		var answered bool
+		var err error
+		if deadline.IsZero() {
+			answered, err = fb.player.Attempt(sw, r, cu, cf)
+		} else {
+			// The attempt is cut when the deadline passes, until it sends the
+			// first body bytes: from then on it is a song being sent.
+			actx, cancel := context.WithCancel(ctx)
+			timer := time.AfterFunc(time.Until(deadline), cancel)
+			sw.onBytes = func() { timer.Stop() }
+			answered, err = fb.player.Attempt(sw, r.WithContext(actx), cu, cf)
+			timer.Stop()
+			cancel()
+		}
 		if answered {
 			return
+		}
+		if err == nil {
+			err = errors.New("the song could not be had")
 		}
 		// Only a copy that has been given up on is replaced: one that is
 		// merely slow, or that slskd could not be asked for just now, is not.
 		_, dead := fb.player.Cooling(cu, cf)
-		if n >= subTries || r.Context().Err() != nil || !fromStart(r) || !dead {
+		if n >= subTries || ctx.Err() != nil || !fromStart(r) || !dead || time.Now().After(deadline) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -420,8 +511,8 @@ func (fb *fallback) Play(w http.ResponseWriter, r *http.Request, user, release s
 // is cooling and no other can take its place. Otherwise the copy to start is
 // returned.
 func (fb *fallback) Unavailable(user string, f library.File) (cu string, cf library.File, reason string, unavailable bool) {
-	cu, cf = fb.settled(user, f, true)
-	reason, cooling := fb.player.Cooling(cu, cf)
+	cu, cf = fb.settled(user, f, true, true)
+	reason, cooling := fb.cooling(cu, cf, true)
 	if !cooling {
 		return cu, cf, "", false
 	}

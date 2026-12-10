@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -84,7 +86,8 @@ func (s *Store) Add(list []Release, now time.Time) {
 		r := list[i]
 		if old, ok := s.byID[r.ID]; ok {
 			r.Files, r.Size = mergeFiles(old.rel.Files, r.Files)
-			list[i].Files, list[i].Size = r.Files, r.Size
+			r.Lossless = mostLossless(r.Files, r.Lossless)
+			list[i].Files, list[i].Size, list[i].Lossless = r.Files, r.Size, r.Lossless
 		}
 		r.Files = append([]File(nil), r.Files...)
 		s.seq++
@@ -113,6 +116,21 @@ func (s *Store) Add(list []Release, now time.Time) {
 	s.dirty = true
 	s.schedule()
 	s.mu.Unlock()
+}
+
+// mostLossless is whether most of the files are lossless, as a search decides it;
+// with no files, def.
+func mostLossless(files []File, def bool) bool {
+	if len(files) == 0 {
+		return def
+	}
+	n := 0
+	for _, f := range files {
+		if lossless[strings.ToLower(path.Ext(f.Path))] {
+			n++
+		}
+	}
+	return n*2 > len(files)
 }
 
 // mergeFiles is old with the attributes of files seen again taken from add, and the
@@ -270,7 +288,7 @@ func (s *Store) Copies(user string, f File, limit int) []Copy {
 			continue
 		}
 		for _, g := range r.Files {
-			if g.Size == f.Size && squashName(g.Path) == want && sameSong(f, g) {
+			if f.Size > 0 && g.Size == f.Size && squashName(g.Path) == want && sameSong(f, g) {
 				out = append(out, Copy{User: r.User, File: g})
 				seen[r.User] = true
 				s.touch(s.byID[r.ID])
