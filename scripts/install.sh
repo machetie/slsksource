@@ -467,6 +467,14 @@ if [ "$HIDE" = vpn ]; then
 	fi
 fi
 
+if [ "$HIDE" = vpn ] && [ ! -c /dev/net/tun ]; then
+	if [ "$DRY_RUN" = 1 ]; then
+		warn "/dev/net/tun is missing on this machine (a real run would stop: gluetun needs it for the VPN)."
+	else
+		die "/dev/net/tun is missing, and the gluetun VPN needs it. Load the tun module (sudo modprobe tun), or in a container or LXC give it access to /dev/net/tun, then run this again. Or use --hide socks5 or none."
+	fi
+fi
+
 if [ "$HIDE" = socks5 ]; then
 	SOCKS_HOST_DEFAULT=""
 	if [ "$MODE" = docker ] && command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx gluetun; then
@@ -647,9 +655,9 @@ docker_notes() {
 	else
 		n=1
 		if [ "$DRY_RUN" = 1 ]; then
-			say "  $n. Plugins > Add plugin: paste ${public}/manifest.json?token=*** (the token is in .env: SLSKSOURCE_TOKEN), confirm."
+			say "  $n. Plugins > Add plugin: paste ${public}/manifest.json?token=*** (the token is in .env: SLSKSOURCE_TOKEN), switch on \"Allow local network address\", confirm."
 		else
-			say "  $n. Plugins > Add plugin: paste this address and confirm (keep it private, the end is the password):"
+			say "  $n. Plugins > Add plugin: paste this address, switch on \"Allow local network address\", and confirm (keep it private, the end is the password):"
 			say "       ${public}/manifest.json?token=$token"
 		fi
 	fi
@@ -886,7 +894,7 @@ systemd_route() {
 
 	say ""
 	say "== Next steps in Ether =="
-	say "  1. $([ "$ROUTE" = package ] && echo "Plugins > SlskSource: enable it if it is off." || echo "Plugins > Add plugin: paste the address setup.sh printed above (it ends with the password; keep it private).")"
+	say "  1. $([ "$ROUTE" = package ] && echo "Plugins > SlskSource: enable it if it is off." || echo "Plugins > Add plugin: paste the address setup.sh printed above (it ends with the password; keep it private), switch on \"Allow local network address\", and confirm.")"
 	say "  2. SlskSource > Permissions (On your network): allow the local host $L_PERMHOST."
 	say "  3. Use a Music plugin build that plays releases from source plugins (ether-plugin-music pull request 9, until it is released)."
 	say ""
