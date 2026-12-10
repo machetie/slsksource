@@ -143,6 +143,10 @@ while [ $# -gt 0 ]; do
 	esac
 done
 PREFIX=${PREFIX%/}
+# REAL=1 only when this run changes the system itself: not a dry run and not test mode (--prefix).
+# MODE_LABEL names the other two in messages.
+REAL=1 MODE_LABEL=""
+if [ "$DRY_RUN" = 1 ]; then REAL=0 MODE_LABEL=dry-run; elif [ -n "$PREFIX" ]; then REAL=0 MODE_LABEL="test mode"; fi
 
 [ "$(uname -s)" = Linux ] || die "this script is for Linux."
 
@@ -226,12 +230,31 @@ lan_guess() {
 sed_esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 yaml_q() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"; }
 
-docker_ok() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
+DOCKER_OK=""
+docker_ok() { # "docker compose" works here (asked once)
+	if [ -z "$DOCKER_OK" ]; then
+		if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then DOCKER_OK=1; else DOCKER_OK=0; fi
+	fi
+	[ "$DOCKER_OK" = 1 ]
+}
+
+choose() { # choose VAR "prompt" default "key=value key=value": ask for a key, store its value in VAR
+	local __var=$1 prompt=$2 def=$3 pairs=$4 __ans="" p keys="" last=""
+	ask __ans "$prompt" "$def"
+	for p in $pairs; do
+		[ "${__ans,,}" != "${p%%=*}" ] || { printf -v "$__var" '%s' "${p#*=}"; return 0; }
+		[ -z "$last" ] || keys="${keys:+$keys, }$last"
+		last=${p%%=*}
+	done
+	die "choose ${keys:+$keys or }$last."
+}
 
 # ---- the route ----
+UN_AUTO=0 # --uninstall without --docker/--systemd: undo whatever is found
 UN_DOCKER=0
 UN_SD=0
 if [ -z "$MODE" ] && [ "$UNINSTALL" = 1 ]; then
+	UN_AUTO=1
 	# Undo whatever is found; --docker or --systemd limits it to one.
 	# only when this checkout has containers (a systemd-only machine may still have an .env)
 	[ -f "$ROOT/.env" ] && docker_ok && [ -n "$(docker compose --project-directory "$ROOT" ps -aq 2>/dev/null)" ] && UN_DOCKER=1
@@ -244,16 +267,12 @@ else
 		say "How should slskd and SlskSource run?"
 		say "  1) Docker (containers; no root needed if you may use docker)"
 		say "  2) systemd (slskd program file and a SlskSource service; needs root)"
-		CH=""
-		ask CH "Choose 1 or 2:" "$DEF"
-		case "$CH" in 1) MODE=docker ;; 2) MODE=systemd ;; *) die "choose 1 or 2." ;; esac
+		choose MODE "Choose 1 or 2:" "$DEF" "1=docker 2=systemd"
 	fi
-	[ "$MODE" != docker ] || UN_DOCKER=1
-	[ "$MODE" != systemd ] || UN_SD=1
 fi
 case "$MODE" in docker | systemd) ;; *) die "route must be docker or systemd (got: $MODE)." ;; esac
 
-if [ "$UN_SD" = 1 ] && [ -z "$PREFIX" ] && [ "$DRY_RUN" != 1 ] && [ "$(id -u)" -ne 0 ]; then
+if [ "$MODE" = systemd ] && [ "$REAL" = 1 ] && [ "$(id -u)" -ne 0 ]; then
 	command -v sudo >/dev/null 2>&1 || die "the systemd route needs root. Run this as root."
 	say "The systemd route needs root. Running again with sudo ..."
 	exec sudo -E bash "$ROOT/scripts/install.sh" "${ORIG_ARGS[@]}"
@@ -264,6 +283,10 @@ fi
 # ======================================================================================
 if [ "$UNINSTALL" = 1 ]; then
 	say "This undoes what install.sh added. Your downloaded music and data/ are kept."
+	if [ "$UN_AUTO" != 1 ]; then
+		[ "$MODE" != docker ] || UN_DOCKER=1
+		[ "$MODE" != systemd ] || UN_SD=1
+	fi
 	kept=""
 	if [ "$UN_DOCKER" = 1 ] && [ -f "$ROOT/.env" ] && docker_ok; then
 		confirm "Stop and remove the SlskSource and slskd containers (docker compose down)?" y || { say "Nothing was changed."; exit 0; }
@@ -291,7 +314,7 @@ if [ "$UNINSTALL" = 1 ]; then
 			run rm -f "$PREFIX/usr/local/sbin/slskd-proxy-pick"
 			run rm -rf "$PREFIX/opt/slskd"
 			run rm -f "$PREFIX/etc/slskd/slskd.yml" "$PREFIX/etc/slskd/killswitch.nft"
-			if [ "$DRY_RUN" != 1 ] && [ -z "$PREFIX" ] && grep -qF '# slskd-proxy-pick' /etc/hosts 2>/dev/null; then
+			if [ "$REAL" = 1 ] && grep -qF '# slskd-proxy-pick' /etc/hosts 2>/dev/null; then
 				sed -i '/# slskd-proxy-pick/d' /etc/hosts
 			fi
 			if [ -z "$PREFIX" ]; then
@@ -329,9 +352,7 @@ if [ -z "$ETHER_WHERE" ]; then
 	say "  a) on THIS machine: as a program, or in Docker with host networking (Ether's default)"
 	say "  b) on THIS machine, in Docker in bridge mode (it publishes port 32400 itself)"
 	say "  c) on ANOTHER machine"
-	CH=""
-	ask CH "Choose a, b or c:" a
-	case "$CH" in a | A) ETHER_WHERE=local ;; b | B) ETHER_WHERE=docker ;; c | C) ETHER_WHERE=remote ;; *) die "choose a, b or c." ;; esac
+	choose ETHER_WHERE "Choose a, b or c:" a "a=local b=docker c=remote"
 fi
 case "$ETHER_WHERE" in local | docker | remote) ;; *) die "--ether must be local, docker or remote (got: $ETHER_WHERE)." ;; esac
 
@@ -367,29 +388,38 @@ if [ "$ETHER_WHERE" = docker ]; then
 	need ETHER_NETWORK "--ether-network (Ether's Docker network)"
 fi
 
+# Everything that depends on where Ether runs, in one place.
+#   L_PUBLIC    SLSKSOURCE_PUBLIC_URL: the play address Ether is given
+#   L_BIND      SLSKSOURCE_BIND: where the Docker container publishes port 7010
+#   L_COMPOSE   extra compose file ("" for none)
+#   L_PERMHOST  the name to allow under Ether's SlskSource > Permissions > local host
+#   L_PAIR_URL  default for Ether's address as SlskSource sees it ("" for none)
+case "$ETHER_WHERE" in
+local)
+	L_PUBLIC=http://127.0.0.1:7010 L_BIND=127.0.0.1 L_COMPOSE="" L_PERMHOST=127.0.0.1
+	if [ "$MODE" = docker ]; then L_PAIR_URL="http://${LAN_DEFAULT:-192.168.1.20}:32400"; else L_PAIR_URL=http://127.0.0.1:32400; fi ;;
+docker)
+	L_PUBLIC=http://slsksource:7010 L_BIND=127.0.0.1 L_COMPOSE=docker-compose.ether-network.yml L_PERMHOST=slsksource
+	L_PAIR_URL="http://$ETHER_CONTAINER:32400" ;;
+remote)
+	L_PUBLIC="http://$LAN_ADDR:7010" L_BIND=0.0.0.0 L_COMPOSE="" L_PERMHOST=$LAN_ADDR L_PAIR_URL="" ;;
+esac
+
 # 3. package (pairing) or address
 if [ -z "$ROUTE" ]; then
 	say ""
 	say "How do you add SlskSource to Ether?"
 	say "  1) Install the package in Ether and pair (recommended; settings can be changed in Ether)"
 	say "  2) Add it by address (paste a link into Ether)"
-	CH=""
-	ask CH "Choose 1 or 2:" 1
-	case "$CH" in 1) ROUTE=package ;; 2) ROUTE=address ;; *) die "choose 1 or 2." ;; esac
+	choose ROUTE "Choose 1 or 2:" 1 "1=package 2=address"
 fi
 case "$ROUTE" in package | address) ;; *) die "route must be package or address." ;; esac
 
 if [ "$ROUTE" = package ]; then
-	case "$ETHER_WHERE:$MODE" in
-	local:systemd) ETHER_DEFAULT=http://127.0.0.1:32400 ;;
-	local:docker) ETHER_DEFAULT="http://${LAN_DEFAULT:-192.168.1.20}:32400" ;;
-	docker:*) ETHER_DEFAULT="http://$ETHER_CONTAINER:32400" ;;
-	*) ETHER_DEFAULT="" ;;
-	esac
 	if [ "$ETHER_WHERE:$MODE" = local:docker ]; then
 		say "From inside the SlskSource container 127.0.0.1 is the container itself, so the default is this machine's LAN address."
 	fi
-	ask ETHER_URL "Ether's address as SlskSource will see it:" "$ETHER_DEFAULT"
+	ask ETHER_URL "Ether's address as SlskSource will see it:" "$L_PAIR_URL"
 	need ETHER_URL "--ether-url (Ether's address)"
 	case "$ETHER_URL" in http://* | https://*) ;; *) die "the Ether address must start with http:// or https://" ;; esac
 	ETHER_URL=${ETHER_URL%/}
@@ -416,11 +446,7 @@ if [ -z "$HIDE" ]; then
 	fi
 	say "  2) SOCKS5 proxy (many VPN providers include one)"
 	say "  3) No, show my address"
-	CH=""
-	ask CH "Choose 1, 2 or 3:" "$([ "$MODE" = docker ] && echo 1 || echo 3)"
-	case "$CH" in
-	1) HIDE=vpn ;; 2) HIDE=socks5 ;; 3) HIDE=none ;; *) die "choose 1, 2 or 3." ;;
-	esac
+	choose HIDE "Choose 1, 2 or 3:" "$([ "$MODE" = docker ] && echo 1 || echo 3)" "1=vpn 2=socks5 3=none"
 fi
 case "$HIDE" in vpn | socks5 | none) ;; *) die "--hide must be vpn, socks5 or none." ;; esac
 [ "$HIDE" != vpn ] || [ "$MODE" = docker ] || die "the gluetun VPN is Docker only. Use --hide socks5 or none, or the Docker route."
@@ -430,9 +456,7 @@ if [ "$HIDE" = vpn ]; then
 		say "VPN provider:"
 		say "  1) Privado (OpenVPN user and password)"
 		say "  2) Another provider (I will edit vpn.env myself)"
-		CH=""
-		ask CH "Choose 1 or 2:" 1
-		case "$CH" in 1) VPN_PROVIDER=privado ;; 2) VPN_PROVIDER=other ;; *) die "choose 1 or 2." ;; esac
+		choose VPN_PROVIDER "Choose 1 or 2:" 1 "1=privado 2=other"
 	fi
 	case "$VPN_PROVIDER" in privado | other) ;; *) die "--vpn-provider must be privado or other." ;; esac
 	if [ "$VPN_PROVIDER" = privado ]; then
@@ -478,14 +502,10 @@ docker_route() {
 	docker_ok || die "\"docker compose\" does not work here. Install Docker with the compose plugin, or use --systemd."
 	[ "$DRY_RUN" = 1 ] || docker info >/dev/null 2>&1 || die "cannot talk to Docker. Is your user in the docker group? (or run this as root)"
 
-	local files="docker-compose.yml" bind=127.0.0.1 public pairing_url=""
+	local files="docker-compose.yml" bind=$L_BIND public=$L_PUBLIC pairing_url=""
 	[ "$HIDE" != vpn ] || files="$files:docker-compose.vpn.yml"
 	[ "$HIDE" != socks5 ] || files="$files:docker-compose.socks5.yml"
-	case "$ETHER_WHERE" in
-	local) public=http://127.0.0.1:7010 ;;
-	docker) public=http://slsksource:7010; files="$files:docker-compose.ether-network.yml" ;;
-	remote) public="http://$LAN_ADDR:7010"; bind=0.0.0.0 ;;
-	esac
+	[ -z "$L_COMPOSE" ] || files="$files:$L_COMPOSE"
 	[ -z "$COMPOSE_EXTRA" ] || files="$files:$COMPOSE_EXTRA"
 	[ "$ROUTE" != package ] || pairing_url=$ETHER_URL
 
@@ -568,7 +588,7 @@ EOF
 		docker_notes "$public" "$files"
 		return
 	fi
-	local blog
+	local blog start
 	blog=$(mktemp)
 	say "Building the SlskSource image (the log is shown only if the build fails) ..."
 	if ! docker compose --project-directory "$ROOT" build >"$blog" 2>&1; then
@@ -577,52 +597,43 @@ EOF
 		die "docker compose build failed (last lines above)."
 	fi
 	rm -f "$blog"
+	start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	docker compose --project-directory "$ROOT" up -d
 
-	local token i=0
-	token=$(env_get "$target" SLSKSOURCE_TOKEN)
-	say "Waiting for SlskSource (up to $WAIT_SECS s) ..."
-	until curl -fsS -m 3 -o /dev/null "http://127.0.0.1:7010/manifest.json" 2>/dev/null; do
-		i=$((i + 1))
-		if [ "$i" -ge "$WAIT_SECS" ]; then
+	# One poll: SlskSource answers its health check (so it is up) and says ok (slskd logged in, folders readable).
+	HEALTH=""
+	if ! wait_until "SlskSource" "$WAIT_SECS" slsksource_healthy "$(env_get "$target" SLSKSOURCE_TOKEN)"; then
+		if [ -z "$HEALTH" ]; then
 			docker compose --project-directory "$ROOT" ps >&2 || true
 			die "SlskSource did not answer on 127.0.0.1:7010. See: docker compose logs slsksource"
 		fi
-		sleep 1
-	done
-	local health=""
-	while [ "$i" -lt "$WAIT_SECS" ]; do
-		health=$(curl_h "X-Ether-Plugin-Credential: $token" -sS -m 10 "http://127.0.0.1:7010/ether/health" 2>/dev/null || true)
-		case "$health" in *'"ok"'*) break ;; esac
-		i=$((i + 2))
-		sleep 2
-	done
-	case "$health" in
-	*'"ok"'*) say "Health check: ok (slskd is logged in and both folders can be read)." ;;
-	*) warn "Health check says: ${health:-no answer}. Soulseek may have refused the login (wrong password, or the name is taken). See: docker compose logs slskd" ;;
-	esac
+		warn "Health check says: $HEALTH. Soulseek may have refused the login (wrong password, or the name is taken). See: docker compose logs slskd"
+	else
+		say "Health check: ok (slskd is logged in and both folders can be read)."
+	fi
 
 	if [ -n "$pairing_url" ] && [ -n "$PAIRING_CODE" ]; then
-		i=0
-		local result=""
-		while [ "$i" -lt 30 ] && [ -z "$result" ]; do
-			local log
-			log=$(docker compose --project-directory "$ROOT" logs --no-color slsksource 2>/dev/null || true)
-			case "$log" in
-			*"paired with Ether"*) result=paired ;;
-			*"refused the pairing code"*) result=refused ;;
-			esac
-			[ -n "$result" ] || { i=$((i + 1)); sleep 1; }
-		done
+		local result
+		result=$(grep -m1 -oE 'paired with Ether|refused the pairing code' < <(timeout 30 docker compose --project-directory "$ROOT" logs -f --no-color --since "$start" slsksource 2>/dev/null) || true)
 		case "$result" in
-		paired)
-			say "Paired with Ether at $pairing_url."
-			;;
-		refused) warn "Ether refused the pairing code. Codes work once and expire: press Pair in Ether again, put the new code in .env (ETHER_PAIRING_CODE) and run: docker compose up -d" ;;
+		"paired with Ether") say "Paired with Ether at $pairing_url." ;;
+		"refused the pairing code") warn "Ether refused the pairing code. Codes work once and expire: press Pair in Ether again, put the new code in .env (ETHER_PAIRING_CODE) and run: docker compose up -d" ;;
 		*) warn "no pairing answer from Ether at $pairing_url within 30 s. Check the address, then: docker compose logs slsksource" ;;
 		esac
 	fi
 	docker_notes "$public" "$files"
+}
+
+slsksource_healthy() { # slsksource_healthy TOKEN: sets HEALTH to what /ether/health answered
+	HEALTH=$(curl_h "X-Ether-Plugin-Credential: $1" -sS -m 10 "http://127.0.0.1:7010/ether/health" 2>/dev/null) || return 1
+	case "$HEALTH" in *'"ok"'*) ;; *) return 1 ;; esac
+}
+
+slskd_logged_in() { # slskd_logged_in KEY
+	local st
+	st=$(curl_h "X-API-Key: $1" -sS -m 4 http://127.0.0.1:5030/api/v0/server 2>/dev/null) || return 1
+	SLSKD_STATE=$st
+	case "$st" in *'"isLoggedIn":true'* | *'"isLoggedIn": true'*) ;; *) return 1 ;; esac
 }
 
 docker_notes() {
@@ -643,11 +654,7 @@ docker_notes() {
 		fi
 	fi
 	n=$((n + 1))
-	case "$ETHER_WHERE" in
-	local) say "  $n. SlskSource > Permissions (On your network): allow the local host 127.0.0.1." ;;
-	docker) say "  $n. SlskSource > Permissions (On your network): allow the local host slsksource." ;;
-	remote) say "  $n. SlskSource > Permissions (On your network): allow the local host $LAN_ADDR." ;;
-	esac
+	say "  $n. SlskSource > Permissions (On your network): allow the local host $L_PERMHOST."
 	if [ "$ETHER_WHERE" = docker ]; then
 		say "     If Ether's Settings > Outbound internet has a proxy on, add slsksource to its Bypass list (a Docker name goes to the proxy otherwise)."
 	fi
@@ -683,7 +690,7 @@ systemd_route() {
 	code=$(curl -s -m 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:5030/api/v0/application 2>/dev/null || true)
 	case "$code" in 200 | 401 | 403) existing=1 ;; esac
 
-	local key="" dl="" inc="" uid="" nets="" dns=""
+	local key="" dl="" inc="" uid="" nets="" dns="" addrs=""
 	if [ "$existing" = 1 ]; then
 		say "A slskd already answers on 127.0.0.1:5030, so this script does not install another one."
 		say "Using its API key and folders (it must run on this machine and share them with SlskSource)."
@@ -720,12 +727,14 @@ systemd_route() {
 		local asset zip="$SLSKD_ZIP"
 		asset=$(slskd_asset)
 		if [ "$HIDE" = socks5 ]; then
-			command -v nft >/dev/null 2>&1 || [ -n "$PREFIX" ] || [ "$DRY_RUN" = 1 ] || die "the kill switch needs nftables (Debian and Ubuntu: apt install nftables)."
+			command -v nft >/dev/null 2>&1 || [ "$REAL" = 0 ] || die "the kill switch needs nftables (Debian and Ubuntu: apt install nftables)."
+			# the proxy's IPv4 addresses (the test hook first), then one /24 list
 			if [ -n "${SLSKD_PROXY_PICK_ADDRS:-}" ]; then
-				nets=$(printf '%s\n' $SLSKD_PROXY_PICK_ADDRS | awk -F. 'NF==4{print $1"."$2"."$3".0/24"}' | sort -u | paste -sd, - | sed 's/,/, /g')
+				addrs=$(printf '%s\n' $SLSKD_PROXY_PICK_ADDRS)
 			else
-				nets=$(getent ahostsv4 "$SOCKS_HOST" 2>/dev/null | awk '{print $1}' | sort -u | awk -F. 'NF==4{print $1"."$2"."$3".0/24"}' | sort -u | paste -sd, - | sed 's/,/, /g' || true)
+				addrs=$(getent ahostsv4 "$SOCKS_HOST" 2>/dev/null | awk '{print $1}' || true)
 			fi
+			nets=$(printf '%s\n' "$addrs" | awk -F. 'NF==4{print $1"."$2"."$3".0/24"}' | sort -u | paste -sd, - | sed 's/,/, /g')
 			[ -n "$nets" ] || die "could not resolve $SOCKS_HOST to an IPv4 address (needed for the kill switch)."
 			dns=$(awk '$1=="nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2}' /etc/resolv.conf 2>/dev/null | head -n 2 | paste -sd' ' - || true)
 			[ -n "$dns" ] || die "no IPv4 nameserver in /etc/resolv.conf (needed for the kill switch)."
@@ -733,8 +742,8 @@ systemd_route() {
 
 		# the zip
 		if [ -z "$zip" ]; then
-			if [ "$DRY_RUN" = 1 ] || [ -n "$PREFIX" ]; then
-				say "[$([ "$DRY_RUN" = 1 ] && echo dry-run || echo test mode)] would download https://github.com/slskd/slskd/releases/download/$SLSKD_VERSION/$asset"
+			if [ "$REAL" = 0 ]; then
+				say "[$MODE_LABEL] would download https://github.com/slskd/slskd/releases/download/$SLSKD_VERSION/$asset"
 			else
 				SLSKD_TMPD=$(mktemp -d)
 				trap '[ -z "$SLSKD_TMPD" ] || rm -rf "$SLSKD_TMPD"' EXIT
@@ -764,7 +773,7 @@ systemd_route() {
 		fi
 
 		# files
-		if [ "$DRY_RUN" != 1 ] && [ -z "$PREFIX" ]; then
+		if [ "$REAL" = 1 ]; then
 			getent group slskd >/dev/null || groupadd --system slskd
 			if ! id slskd >/dev/null 2>&1; then
 				useradd --system --gid slskd --home-dir /var/lib/slskd --no-create-home --shell /usr/sbin/nologin slskd
@@ -775,7 +784,7 @@ systemd_route() {
 			uid=$(id -u slskd)
 		else
 			uid=988
-			say "[$([ "$DRY_RUN" = 1 ] && echo dry-run || echo test mode)] would create the system user slskd (the kill switch uses its number)."
+			say "[$MODE_LABEL] would create the system user slskd (the kill switch uses its number)."
 		fi
 		if [ -n "$zip" ] && [ -f "$zip" ]; then
 			run mkdir -p "$opt"
@@ -801,7 +810,7 @@ systemd_route() {
 				"$ROOT/deploy/slskd.yml.example" |
 				if [ "$SHARE" = yes ]; then cat; else sed -e '/^    - \/var\/lib\/slskd\/downloads$/d' -e 's|^  directories:$|  directories: []|'; fi
 		} | put "$conf_dir/slskd.yml" 640
-		if [ "$DRY_RUN" != 1 ] && [ -z "$PREFIX" ]; then chown root:slskd "$conf_dir/slskd.yml"; fi
+		if [ "$REAL" = 1 ]; then chown root:slskd "$conf_dir/slskd.yml"; fi
 
 		# units
 		local unit_src="$ROOT/deploy/slskd.service"
@@ -831,7 +840,7 @@ systemd_route() {
 		fi
 
 		# start
-		if [ -z "$PREFIX" ] && [ "$DRY_RUN" != 1 ]; then
+		if [ "$REAL" = 1 ]; then
 			if [ "$HIDE" = socks5 ]; then
 				nft -c -f "$conf_dir/killswitch.nft" || die "nftables rejected $conf_dir/killswitch.nft."
 				systemctl daemon-reload
@@ -845,22 +854,14 @@ systemd_route() {
 		else
 			say "[test mode] not starting anything."
 		fi
-		if [ -z "$PREFIX" ] && [ "$DRY_RUN" != 1 ]; then
-			say "Waiting for slskd to log in to Soulseek (up to 60 s) ..."
-			local i=0 st=""
-			while [ "$i" -lt 60 ]; do
-				st=$(curl_h "X-API-Key: $key" -sS -m 4 http://127.0.0.1:5030/api/v0/server 2>/dev/null || true)
-				case "$st" in *'"isLoggedIn":true'* | *'"isLoggedIn": true'*) break ;; esac
-				i=$((i + 2))
-				sleep 2
-			done
-			case "$st" in
-			*'"isLoggedIn":true'* | *'"isLoggedIn": true'*) say "slskd is logged in to Soulseek." ;;
-			*)
+		if [ "$REAL" = 1 ]; then
+			SLSKD_STATE=""
+			if wait_until "slskd to log in to Soulseek" 60 slskd_logged_in "$key"; then
+				say "slskd is logged in to Soulseek."
+			else
 				journalctl -u slskd -n 15 --no-pager >&2 || true
-				die "slskd did not log in within 60 s. Last state: ${st:-no answer}. Likely: wrong Soulseek password, or the name is taken by someone else. Fix /etc/slskd/slskd.yml and: systemctl restart slskd"
-				;;
-			esac
+				die "slskd did not log in within 60 s. Last state: ${SLSKD_STATE:-no answer}. Likely: wrong Soulseek password, or the name is taken by someone else. Fix /etc/slskd/slskd.yml and: systemctl restart slskd"
+			fi
 		fi
 	fi
 
@@ -885,10 +886,8 @@ systemd_route() {
 
 	say ""
 	say "== Next steps in Ether =="
-	local host=127.0.0.1
-	[ "$ETHER_WHERE" != remote ] || host=$LAN_ADDR
 	say "  1. $([ "$ROUTE" = package ] && echo "Plugins > SlskSource: enable it if it is off." || echo "Plugins > Add plugin: paste the address setup.sh printed above (it ends with the password; keep it private).")"
-	say "  2. SlskSource > Permissions (On your network): allow the local host $host."
+	say "  2. SlskSource > Permissions (On your network): allow the local host $L_PERMHOST."
 	say "  3. Use a Music plugin build that plays releases from source plugins (ether-plugin-music pull request 9, until it is released)."
 	say ""
 	say "To remove: sudo ./scripts/install.sh --uninstall"
