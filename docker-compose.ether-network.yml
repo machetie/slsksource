@@ -1,0 +1,12 @@
+# Add-on: SlskSource joins Ether's Docker network (ETHER_DOCKER_NETWORK in .env) as http://slsksource:7010.
+# Use with:  docker compose -f docker-compose.yml -f docker-compose.ether-network.yml up -d --build
+services:
+  slsksource:
+    networks:
+      - default
+      - ether
+
+networks:
+  ether:
+    name: "${ETHER_DOCKER_NETWORK:?set ETHER_DOCKER_NETWORK in .env}"
+    external: true

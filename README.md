@@ -1,243 +1,180 @@
 # SlskSource
 
-## What this is
-
 SlskSource is a small program that runs next to Ether. When your Music plugin cannot find an album anywhere else, SlskSource looks for it on Soulseek (a peer-to-peer network where people share music) through slskd (a Soulseek client that runs in the background), and Ether plays it while it downloads.
 
-This is an unofficial project. It is not affiliated with Soulseek or slskd.
+slskd and SlskSource run on one Linux machine. slskd sends its Soulseek traffic through a VPN or a SOCKS5 proxy, so peers do not see your home address. This is an unofficial project, not affiliated with Soulseek or slskd.
 
 ## What you need
 
-- A Linux machine with systemd (Debian, Ubuntu and similar), or Docker. The machine that runs slskd.
-- Ether, already running, with Plex set up. Ether must be able to reach this machine.
-- A Soulseek account. It is free: slskd creates it the first time you log in with a new name and password.
-- slskd, logged in to Soulseek, with an API key (a password that lets SlskSource use slskd). The Docker route below sets up slskd for you.
-- A Music plugin build that plays releases from source plugins like this one. The stock Music plugin 0.3.3 does not do this yet; the person who gave you this plugin gives you that package too (a change for the official Music plugin is prepared).
-- For the script route: `curl`, and either a ready-made `slsksource` program file or Go (the version named in `go.mod`) to build it. For the Docker route: Docker with the compose plugin.
+- [ ] Ether, already running with Plex set up, version 0.3.30 or newer (the package route needs it). Ether must be able to reach the machine that runs SlskSource.
+- [ ] A Music plugin build that plays releases from source plugins. The stock Music plugin 0.3.3 does not do this yet. The change is in the open pull request <https://github.com/braedonsaunders/ether-plugin-music/pull/9>. Until it is released, the person who gave you this plugin gives you the package too.
+- [ ] A Linux machine with Docker (and the compose plugin) or systemd (Debian, Ubuntu and similar), for slskd and SlskSource. They must run on the same machine, because SlskSource plays the file slskd is still writing.
+- [ ] A Soulseek account. It is free: slskd creates it the first time you log in with a new name and password.
+- [ ] Recommended: a VPN or a SOCKS5 proxy (see "Hide your address").
 
-slskd and SlskSource must run on the same machine, because SlskSource plays the file slskd is still writing.
+| Port | Who | Meaning |
+| --- | --- | --- |
+| 32400 | Ether | Ether's web and API port. |
+| 7010 | SlskSource | Ether talks to this. Keep it on your own network. |
+| 5030 | slskd | slskd's web page and API. This machine only. |
+| 50300 TCP | slskd | Soulseek peers connect in here. Forward it on your router or VPN for best results. Not used behind a SOCKS5 proxy. |
 
-## Install from the package
+## Quick start
 
-This is the easiest route for friends. You need the package (a `.etherpkg` file) and this repository on the machine that runs slskd.
+One command, run on the machine that will run slskd. It asks a few plain questions (each shows a default in brackets), then does the work.
 
-1. Download `community.slsksource-<version>.etherpkg` from the latest release: <https://github.com/machetie/slsksource/releases/latest>. Install slskd and log it in to Soulseek first (see the script route below, steps 1 and 2).
-2. In Ether, open Plugins, choose Add, and upload the `.etherpkg`. Enable the plugin. Until its program is connected, Ether says "It runs as its own program, and that program is not connected". That is expected.
-3. Open SlskSource in the plugin list and press Pair. Copy the one-use code it shows.
-4. On the machine that runs slskd, from this repository (the program file next to it, or Go installed), run:
+```sh
+git clone https://github.com/machetie/slsksource.git && cd slsksource
+./scripts/install.sh
+```
+
+Or without a checkout (the script fetches the repository into `~/slsksource`; `--dir PATH` picks another folder):
+
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/machetie/slsksource/main/scripts/install.sh)
+```
+
+Prerequisites: `curl`; for the systemd route also `unzip` and (SOCKS5 kill switch) `nftables`: `sudo apt install curl unzip nftables`. SlskSource itself needs a ready `slsksource` program file or Go (the version in `go.mod`) to build it.
+
+It asks, in this order:
+
+1. Docker or systemd (default: Docker when `docker compose version` works; systemd needs root, the script re-runs itself with sudo).
+2. Where Ether runs: on this machine (program, or Docker with host networking), in Docker bridge mode on this machine (it finds Ether's network), or on another machine (it asks this machine's LAN address).
+3. Package (pairing, recommended) or add by address; for pairing, Ether's address and the one-use code.
+4. Your Soulseek name and password. A new name makes a free account.
+5. Hide your address: VPN with gluetun (Docker only), SOCKS5 proxy, or nothing (prints a warning that peers see your address).
+6. Share your downloads on Soulseek (default yes) and how long to keep downloads (default 30 days).
+
+At the end it prints the exact "next steps in Ether". Useful flags: `--dry-run` (print every file and command, change nothing; try this first) and `--uninstall`. All flags: `./scripts/install.sh --help`. Running it again is safe: it only updates what you answer. If slskd already answers on `127.0.0.1:5030`, the systemd route keeps it and asks for its API key and folders instead, and changes nothing in it (`--hide socks5` then sets no proxy and no kill switch: see [docs/manual-install.md](docs/manual-install.md#systemd-with-a-socks5-proxy-and-a-kill-switch)).
+
+## Connect to Ether
+
+### Package and pairing (recommended)
+
+1. Download `community.slsksource-<version>.etherpkg` from the latest release: <https://github.com/machetie/slsksource/releases/latest>.
+2. In Ether, open Plugins, choose Add, upload the `.etherpkg` and enable the plugin. Until its program is connected, Ether says "It runs as its own program, and that program is not connected". That is expected.
+3. Open SlskSource in the plugin list, press Pair, and give the installer the one-use code it shows (the installer asks). It waits up to 30 seconds for "Paired with Ether". Without the installer, on the machine that runs slskd:
 
    ```sh
    sudo ./scripts/setup.sh --ether-url http://<ether>:<port> --pairing-code <code>
    ```
 
-   It asks for the slskd address and API key as usual, installs and starts the service, and waits up to 30 seconds for "Paired with Ether". When Ether runs on another machine, add `--ether-host <address of this machine>`.
-5. In Ether, open SlskSource > permissions ("On your network") and allow the local host `127.0.0.1` (when Ether runs on another machine: the address you gave with `--ether-host`), so Ether may fetch play links.
-6. Press Test on the SlskSource page. It should say Ready.
+   (Use the pairing address from [the layout table](docs/reference.md#pick-your-layout); for Ether on another machine add `--ether-host <address of this machine>`. More: [docs/manual-install.md](docs/manual-install.md).)
+4. In SlskSource > permissions ("On your network"), allow the local host the installer printed, so Ether may fetch play links.
+5. Press Test on the SlskSource page. It should say Ready.
 
-The code works once and expires. After pairing, the service keeps a saved credential in its state folder (`/var/lib/slsksource/credential`) and reconnects by itself after a restart; run the script again without `--pairing-code` and the saved pairing is kept. To pair again, press Pair in Ether and run the script with the new code. `--uninstall` removes the saved credential.
+The code works once and expires. After pairing, the service keeps a saved credential in its state folder (`/var/lib/slsksource/credential`) and reconnects by itself after a restart. To pair again, press Pair in Ether and give the service the new code (`--pairing-code` for the script, `ETHER_PAIRING_CODE` for Docker): a new code replaces the saved pairing. A spent code left in the settings does no harm. `--uninstall` removes the saved credential. Settings you save on the plugin page reach the service through this connection, and no HTTPS is needed (tested on Ether 0.3.30).
 
-Settings you save on the plugin page in Ether reach the service through this connection (no HTTPS needed); the env file still supplies them until you do.
+### Add by address (alternative)
 
-## Install with the script (Linux with systemd)
+Plugins > Add plugin, paste the address the installer printed (it ends in `?token=` and a long string), switch on "Allow local network address" (without it Ether 0.3.30 refuses an address on your own network and only says "Something went wrong"), confirm, then press Test.
 
-This is the main route. Do these steps in order.
+- The token in the address is a password. Do not post the address.
+- Play links (`/play/...`) are not protected by the token: they serve files of releases the plugin has listed, and the ids are not secret, so anyone who can reach the port and knows a listed release can stream it.
+- So do not expose port 7010 to the internet; keep it on your own network (the default only listens on this machine).
 
-1. Install slskd and log it in to Soulseek. The slskd project documents how: <https://github.com/slskd/slskd>. Its documented routes are Docker and a downloaded program file. This repository does not install slskd for you. (If you prefer Docker for everything, use the Docker route further down instead.)
-2. In slskd's web page, make an API key, or set one in its configuration (`web.authentication.api_keys` in `slskd.yml`, or the `SLSKD_API_KEY` setting). Keep it for step 4.
-3. Get this repository onto the machine (`git clone`, or unpack the download). Put the `slsksource` program file next to it, or have Go installed so the script can build one.
-4. Run the script as root:
-
-   ```sh
-   sudo ./scripts/setup.sh
-   ```
-
-   It looks for slskd, asks for its address and API key (what you type for the key is hidden), asks where slskd keeps its downloads, makes a random token, installs and starts the service, and checks that it answers. Running it twice is safe: it keeps your token and settings.
-5. The script ends by printing one address that looks like `http://127.0.0.1:7010/manifest.json?token=...`. Paste it into Ether (next section).
-
-Useful script options: `--binary PATH` (use a ready program file), `--ether-host ADDRESS` (Ether runs on another machine), `--non-interactive`, `--uninstall`. Run `./scripts/setup.sh --help` for all of them.
-
-## Other way: add by address
-
-Use this when you did not install the package. 
-1. In Ether, open Plugins and choose Add plugin.
-2. Paste the address the script printed (it ends in `?token=` and a long string). Switch on "Allow local network address" in the Add plugin dialog: without it Ether 0.3.30 refuses an address on your own network and only says "Something went wrong". Confirm.
-3. Open SlskSource in the plugin list and go to its permissions ("On your network"). Allow the local host `127.0.0.1`. In a clean test with Ether 0.3.30 the health check showed Ready without this, so it is not needed to add the plugin. It may still be needed for play links that point to this machine, so allow it when SlskSource and Ether run on the same machine. Skip this step if SlskSource listens on another address.
-4. Press Test on the SlskSource page, or wait a minute for the health check. It should say Ready.
-5. Make sure your Music plugin is a build that plays releases from source plugins (the package from the person who gave you this plugin; the stock Music plugin 0.3.3 does not yet).
-
-The token in the address is a password. Anyone who has it can use your SlskSource. Do not post the address.
-
-The token does not protect the play links (`/play/...`). They only serve files of releases the plugin has already listed, and the ids are not secret (they are derived from the Soulseek user and folder name), so anyone who can reach the port and knows a listed release can stream it. So do not expose port 7010 to the internet; keep it on your own network (the default only listens on this machine).
+Allowing the local host in permissions is not needed to add the plugin (Ether 0.3.30 showed Ready without it), but may be needed for play links to this machine. Skip it if SlskSource listens on another address and you gave that as the plugin address.
 
 ## Is it working?
-
-- The service answers: `curl http://127.0.0.1:7010/manifest.json` prints some JSON.
-- The health check: `curl -H "X-Ether-Plugin-Credential: YOUR-TOKEN" http://127.0.0.1:7010/ether/health` prints `"status":"ok"` when slskd is logged in to Soulseek and both folders can be read. The same check shows in Ether as Ready.
-- A search without Ether: `curl -H "X-Ether-Plugin-Credential: YOUR-TOKEN" "http://127.0.0.1:7010/ether/search?query=ARTIST%20ALBUM&category=3000"` prints the releases it found.
-- Ether's log may warn `plugin configuration requires TLS` when it delivers settings. That is harmless: SlskSource reads its settings from its env file.
+- `curl http://127.0.0.1:7010/manifest.json` prints some JSON.
+- `curl -H "X-Ether-Plugin-Credential: YOUR-TOKEN" http://127.0.0.1:7010/ether/health` prints `"status":"ok"` when slskd is logged in and both folders can be read (Ether shows this as Ready).
+- A search without Ether: `curl -H "X-Ether-Plugin-Credential: YOUR-TOKEN" "http://127.0.0.1:7010/ether/search?query=ARTIST%20ALBUM&category=3000"`.
 - The log: `journalctl -u slsksource -n 30` (Docker: `docker compose logs slsksource`). A search shows a line `search "..."`.
-- A real test: in the Music plugin, search for an album that your other sources do not have. A first search can take 5 to 6 seconds.
-
-## Docker route
-
-This starts slskd and SlskSource together. You need Docker with the compose plugin. The compose file pins slskd to the released version `0.26.2` (not `latest`); raise it on purpose when you want a newer slskd.
-
-1. Make the settings file. This writes `.env` with a random slskd API key, slskd web password and SlskSource token, and your user and group numbers. It never overwrites an existing `.env`, and it does not print the secrets:
-
-   ```sh
-   ./scripts/make-env.sh
-   ```
-
-2. Open `.env` in an editor and fill in your Soulseek name and password (`SOULSEEK_USERNAME`, `SOULSEEK_PASSWORD`):
-
-   ```sh
-   nano .env
-   ```
-
-3. Make the folders the containers share, as your own user:
-
-   ```sh
-   mkdir -p data/slskd data/downloads data/incomplete data/slsksource
-   ```
-
-4. Start both:
-
-   ```sh
-   docker compose up -d --build
-   ```
-
-5. Check that both run: `docker compose ps`, then `curl http://127.0.0.1:7010/manifest.json`.
-6. The address for Ether is `http://127.0.0.1:7010/manifest.json?token=YOUR-TOKEN` (the `SLSKSOURCE_TOKEN` value in `.env`). Then follow "Add it to Ether" above. If Ether runs on another machine, see the notes in `.env.example`.
-
-The Docker route shares nothing on Soulseek: `docker-compose.yml` lists no shared folders.
+- A real test: in the Music plugin, search for an album your other sources do not have. A first search can take 5 to 6 seconds.
+- Add-by-address only: Ether's log may warn `plugin configuration requires TLS`. That is harmless: settings come from the env file ([why](docs/reference.md#why-settings-come-from-the-env-file-add-by-address-route)).
 
 ## Something is wrong
 
 | What you see | Likely cause | What to do |
 | --- | --- | --- |
-| Ether says "It runs as its own program, and that program is not connected" (waiting for its program) | The service is not running, or it has not been paired | Check `systemctl status slsksource` and `journalctl -u slsksource -n 30`. If it says "waiting for a pairing code", press Pair in Ether and run `setup.sh --ether-url ... --pairing-code ...` again. |
-| The script or the log says Ether refused the pairing code | Codes work once and expire | Press Pair in Ether again and run the script with the new code. |
+| Ether says "It runs as its own program, and that program is not connected" | The service is not running, or it has not been paired | Check `systemctl status slsksource` and `journalctl -u slsksource -n 30`. If it says "waiting for a pairing code", press Pair in Ether and give the service the new code. |
+| The script or the log says Ether refused the pairing code | Codes work once and expire | Press Pair in Ether again and use the new code. |
 | Ether says "Something went wrong" when you add the address | "Allow local network address" is off in the Add plugin dialog | Turn it on and add the plugin again. |
 | After `--uninstall` Ether shows the plugin as an error (`remote: plugin request failed`) | The service is gone, the plugin is still listed | Remove the plugin in Ether. |
 | The script says slskd "refused the API key" | Wrong key, or the key has the wrong rights | Copy the key again from slskd's configuration. It must be allowed to search and download. |
-| The script says "nothing answered at ..." | Wrong address, or slskd is not running | Open the slskd address in a browser. Docker: `docker compose ps`. The address needs `http://` at the start. |
+| The script says "nothing answered at ..." | Wrong address, or slskd is not running | Open the slskd address in a browser (it needs `http://` at the start). Docker: `docker compose ps`. |
 | Health says "slskd is not logged in to Soulseek" | Wrong Soulseek name or password, or Soulseek is down | Fix the login in slskd's web page and wait a minute. |
+| The same, and slskd runs behind a VPN or proxy | The VPN is down, or the proxy address, port or login is wrong, or the proxy cannot reach Soulseek | Look at `journalctl -u slskd -n 50` (Docker: `docker compose logs slskd gluetun`). Check the proxy values. For a proxy name with several addresses, run `sudo slskd-proxy-pick PROXY-HOST PORT --repick`. Test the proxy from another tool first. |
+| slskd cannot connect at all after you set up the kill switch | The kill switch lists the wrong DNS server, proxy networks or port, or the wrong uid | Run `sudo nft list table inet slskd_killswitch` and compare with `grep nameserver /etc/resolv.conf`, `getent ahostsv4 YOUR-PROXY-HOST` and `id -u slskd`. To test without it, `sudo systemctl stop slskd-killswitch` (slskd is then not protected until you start it again). |
 | Health says a folder "cannot be read" | Wrong folder path, or the service user cannot open it | Use the full path of slskd's downloads and incomplete folders. Give the service user the group that owns them, then run the script again. |
-| Ether says the plugin is blocked or the play link fails | The grant for `127.0.0.1` is missing, or the address is wrong | Allow the local host `127.0.0.1` in the plugin's permissions. When Ether runs on another machine, set `SLSKSOURCE_PUBLIC_URL`. |
+| Ether says the plugin is blocked or the play link fails | The grant for the local host is missing, or the address is wrong | Allow the local host from [the layout table](docs/reference.md#pick-your-layout) in the plugin's permissions. When Ether runs on another machine or in Docker, set `SLSKSOURCE_PUBLIC_URL`. |
+| Ether in Docker (bridge mode) cannot reach SlskSource at `127.0.0.1` | In bridge mode `127.0.0.1` is Ether's own container | Put SlskSource on Ether's network (`docker-compose.ether-network.yml`, [details](docs/reference.md#ether-in-docker-details)) or use the machine's LAN address. |
+| Ether's outbound proxy is on and SlskSource is unreachable or the play link fails | Ether sends a Docker name (for example `slsksource`) to its proxy. Loopback and plain private addresses are bypassed already | Add `slsksource` to "Names that stay on this network" in Ether's Settings > Outbound internet. |
 | Ether says "unauthorized" (HTTP 401) | The token in the address is missing or wrong | Add the plugin again with the exact address the script printed. |
 | Searches find nothing | A rare album, or the search budget is used up, or slskd is not logged in | Try a more common album. Wait a few minutes. Check the health line above. |
 | The first play is slow | A search takes about 5 to 6 seconds, and a slow peer takes up to 20 seconds to start sending | Wait. SlskSource asks a second peer when the first stays silent. Slow starts are normal on Soulseek. |
-| The script says settings from a saved file win | `settings.json` in the state folder holds old settings | Delete `/var/lib/slsksource/settings.json` and restart the service. |
-| You changed `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_SLSKD_URL` or `SLSKSOURCE_DOWNLOADS_DIR` (or the docker `.env`) and Health still shows the old values | Once settings were saved through Ether (`/ether/configure`), the saved `settings.json` in the state folder wins over environment variables, which are read only when no valid file exists | Delete `/var/lib/slsksource/settings.json` (or `settings.json` in `SLSKSOURCE_STATE_DIR`) and restart the service, then set the options again in Ether. |
+| You changed `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_SLSKD_URL` or `SLSKSOURCE_DOWNLOADS_DIR` (or the Docker `.env`) and Health still shows the old values, or the script says settings from a saved file win | Once settings were saved through Ether (`/ether/configure`), the saved `settings.json` in the state folder wins over environment variables | Delete `/var/lib/slsksource/settings.json` (or `settings.json` in `SLSKSOURCE_STATE_DIR`), restart the service, then set the options again in Ether. |
 
-## Sharing
+## Hide your address (VPN or SOCKS5 proxy)
 
-slskd is a Soulseek client. On Soulseek people share folders with each other. slskd shares only the folders listed under `shares` in its own configuration (the slskd documentation says the list is empty by default). SlskSource never changes that list. If your downloads folder is on it, other people can fetch what you downloaded. To share nothing extra, keep the downloads and incomplete folders off the list. Be aware that some Soulseek users do not send files to people who share nothing, so a few downloads may be slower. The choice is yours, in slskd.
+On Soulseek, every peer you search or download from sees your IP address. A VPN or proxy shows them the provider's address instead, so route all of slskd's traffic through it and make sure it cannot go out any other way. A VPN encrypts and can forward an incoming port (50300). A SOCKS5 proxy only hides your address: it does not encrypt, and peers cannot connect in, but searching and downloading still work. Many VPN providers include a SOCKS5 proxy. Use a VPN when you can. `scripts/install.sh` sets up either one.
 
-## Why settings come from the env file
+### Docker with gluetun (a VPN with a kill switch)
 
-Ether only sends a plugin its settings over HTTPS (a secure address). This setup uses plain HTTP on your own machine, so the settings are read from the env file instead, and the Ether settings page for SlskSource cannot change them. To change a setting, edit the env file (or run the script again) and restart the service. If you do set up HTTPS (`SLSKSOURCE_TLS_CERT` and `SLSKSOURCE_TLS_KEY`), Ether saves the settings you type in its plugin page, and those saved settings win over the env file.
+gluetun is a VPN client in a container. slskd runs inside its network, and its firewall blocks all slskd traffic while the VPN is down.
 
-## Settings reference
+1. Copy `vpn.env.example` to `vpn.env` and fill in your provider's settings ([vpn.env.example](vpn.env.example) has an OpenVPN and a WireGuard example and links to gluetun's provider list). `chmod 600 vpn.env`.
+2. The host needs `/dev/net/tun`.
+3. Start: `docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d --build`. SlskSource talks to slskd at `http://gluetun:5030`; the slskd web page stays on `127.0.0.1:5030`. If your provider forwards a port, see `FIREWALL_VPN_INPUT_PORTS` at the end of `vpn.env.example`.
+4. Check: `docker compose exec gluetun wget -qO- https://ifconfig.me` should print the provider's address, not yours.
 
-The script and the Docker route write these for you. Set them in the env file (`/etc/slsksource/slsksource.env`; Docker: `docker-compose.yml` and `.env`). The service reads them when it starts. A value that is not understood or out of range is logged and the default is used.
+### Docker with a SOCKS5 proxy
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `SLSKSOURCE_SLSKD_URL` | `http://127.0.0.1:5030` | Address of slskd. |
-| `SLSKSOURCE_SLSKD_API_KEY` | none (required) | slskd API key. |
-| `SLSKSOURCE_DOWNLOADS_DIR` | `/var/lib/slskd/downloads` | slskd's finished downloads (full path). |
-| `SLSKSOURCE_INCOMPLETE_DIR` | `/var/lib/slskd/incomplete` | slskd's unfinished downloads (full path). |
-| `SLSKSOURCE_LOSSLESS_ONLY` | off | `true`, `1`, `yes` or `on`: answer only with folders that hold lossless files. |
-| `SLSKSOURCE_MAX_RESULTS` | `30` | Most releases per search, 5 to 100. |
-| `SLSKSOURCE_LISTEN` | `127.0.0.1:7010` | Address and port the service listens on. |
-| `SLSKSOURCE_TOKEN` | none | Password that every call from Ether must carry (the `?token=` in the plugin address). Without it, only the same machine may save settings, and anyone who can reach the port can search and start downloads. Always set it when the service listens on more than loopback. |
-| `SLSKSOURCE_PUBLIC_URL` | none | The address Ether uses to reach the service, for example `http://192.168.1.20:7010` (must start with `http://` or `https://`; the service refuses to start on anything else). When set, it is used for every play link. When not set, play links use the listen address if it names a host, and for a wildcard listen (`0.0.0.0`, `[::]` or just a port) the host the request from Ether arrived with. Set it when Ether reaches the service through another name or address than the one the service listens on, for example in Docker. |
-| `SLSKSOURCE_ETHER_URL` (or `ETHER_URL`) | none | Address of Ether, for the package route: the service dials Ether and pairs with the one-use code in `ETHER_PAIRING_CODE`. With it, a wildcard `SLSKSOURCE_LISTEN` needs `SLSKSOURCE_PUBLIC_URL`. |
-| `ETHER_PAIRING_CODE` | none | The one-use code from Ether > Plugins > SlskSource > Pair. After a successful pairing the credential is saved in the state folder and the code is not needed again. |
-| `SLSKSOURCE_STATE_DIR` | `/var/lib/slsksource` | Where `settings.json` and `releases.json` (the list of found releases) live. |
-| `SLSKSOURCE_TLS_CERT` | none | TLS certificate file. With the key, the service speaks HTTPS and Ether can deliver settings. |
-| `SLSKSOURCE_TLS_KEY` | none | TLS key file. |
+Put `SOCKS5_HOST`, `SOCKS5_PORT` (default 1080), `SOCKS5_USERNAME` and `SOCKS5_PASSWORD` in `.env`, then `docker compose -f docker-compose.yml -f docker-compose.socks5.yml up -d --build`. Caveat: it publishes only the web page (no incoming port) and has no kill switch, so nothing stops slskd going out directly if you remove the setting. Prefer gluetun.
 
-`SLSKSOURCE_MODEL_SEEDS` only widens a test. Ignore it.
+### systemd with a SOCKS5 proxy
+
+`scripts/install.sh --hide socks5` sets up the proxy, an nftables kill switch and a helper that picks a working proxy address, when it installs slskd itself. For a slskd that already runs, follow [docs/manual-install.md](docs/manual-install.md#systemd-with-a-socks5-proxy-and-a-kill-switch).
+
+### Using Ether's built-in proxy (Settings > Outbound internet)
+
+Ether has its own proxy setting (http, https or socks5). It does **not** hide your Soulseek traffic: it carries only Ether's own web requests (indexers, add-ons and plugins, Live TV, debrid, Usenet), and Soulseek traffic goes from slskd straight to the network, never through Ether. Plugins cannot read Ether's proxy setting either. So switching on Ether's proxy alone leaves slskd on your own address. What you can do is give slskd the same proxy:
+
+1. In Ether, open Settings > Outbound internet and look at the proxy address.
+2. It starts with `socks5://` (for example `socks5://proxy.example.com:1080`): give slskd the same host, port and login.
+   - Installer: `SOCKS5_PASSWORD=... ./scripts/install.sh --hide socks5 --socks-host proxy.example.com --socks-port 1080 --socks-user NAME`.
+   - Docker by hand: put the same values in `SOCKS5_HOST`, `SOCKS5_PORT`, `SOCKS5_USERNAME`, `SOCKS5_PASSWORD` in `.env` and use `docker-compose.socks5.yml` (above).
+3. It starts with `http://` or `https://` (for example gluetun's `http://gluetun:8888`): slskd cannot use an HTTP proxy. Use the same VPN account in slskd's own gluetun instead (`docker-compose.vpn.yml`, above). Or, with a gluetun image that has a SOCKS5 server (`qmcgaw/gluetun:latest`, `SOCKS5_ENABLED=on`; not in v3.41), point slskd at `gluetun:1080`. That only works when slskd's container is on that gluetun's Docker network, and the installer does not set it up.
+4. Ether's preset "Gluetun with SOCKS enabled" (`socks5://gluetun:1080`) is that same case: slskd can share it the way step 3 describes.
+
+Ether's proxy and SlskSource together: Ether always reaches `127.0.0.1` and plain private addresses (like `192.168.1.20`) directly. When Ether reaches SlskSource by a Docker name (`slsksource`, bridge mode) and the proxy's "Stremio addons and plugins" switch is on, add `slsksource` to "Names that stay on this network" on that page, or Ether sends its calls to SlskSource through the proxy and they fail.
+
+## Good to know
+
+### Sharing
+
+slskd shares only the folders listed under `shares` in its own configuration (empty by default in slskd); SlskSource never changes that list.
+
+- The reference setup (`deploy/slskd.yml.example`) shares the downloads folder and deletes downloads after 30 days.
+- The Docker route shares nothing unless you add `SLSKD_SHARED_DIR` to `docker-compose.yml`, or `shares` to `data/slskd/slskd.yml` (the installer asks).
+- To share nothing extra, keep the downloads and incomplete folders off the list.
+
+Some Soulseek users do not send files to people who share nothing, so a few downloads may be slower. The choice is yours, in slskd.
+
+### Privacy
+
+The service logs to the system journal (Docker: the container log): the search words you or your Music plugin send, the Soulseek usernames of the people you download from, file names, and request paths. It never logs the slskd API key or the token. Anyone who can read your journal can read this.
+
+Soulseek shows other users your username and what you search for and download, as with any client. A VPN or proxy hides your address, not your username.
+
+The env file holds the API key and the token, so it is readable by root only (mode 600).
+
+### Lawful use
+
+Use SlskSource only for music you have the right to have. What you download is your responsibility, and so is what you share. Laws differ by country.
 
 ## Update
 
-1. Get the new version of this repository and a new `slsksource` program file (or let the script build it).
-2. Run `sudo ./scripts/setup.sh --binary PATH` again (without `--binary` if it builds). Your token and settings stay. The service restarts, which only interrupts plays in progress.
-3. In Ether, press "Check for update" on the SlskSource plugin if the version changed.
-
-Docker: `git pull`, then `docker compose up -d --build`; `docker compose pull` updates slskd.
-
-To go back, keep the old program file and run the script again with `--binary` pointing at it.
+Get the new version of this repository, then run `sudo ./scripts/setup.sh --binary PATH` again (without `--binary` if it builds). Your token and settings stay; the service restarts, which only interrupts plays in progress. In Ether, press "Check for update" on the plugin if the version changed. Docker: `git pull`, then `docker compose up -d --build`; `docker compose pull` updates slskd. To go back, run the script again with `--binary` pointing at the old program file. slskd is pinned to 0.26.2 (a released version, not `latest`): raise it on purpose.
 
 ## Uninstall
 
-```sh
-sudo ./scripts/setup.sh --uninstall
-```
+`./scripts/install.sh --uninstall` (or `sudo ./scripts/setup.sh --uninstall`). It removes the service, the program file, the env file, the saved settings and the service user. slskd and your downloaded music stay. Then remove the plugin in Ether. Docker: it runs `docker compose down`; the `data` folder holds your downloads and stays until you delete it.
 
-It removes the service, the program file, the env file, the saved settings and the service user. slskd and your downloaded music stay. Then remove the plugin in Ether. Docker: `docker compose down`. The `data` folder holds your downloads and stays until you delete it.
+## More
 
-## Privacy
-
-The service logs to the system journal (Docker: the container log). The log contains the search words you or your Music plugin send, the Soulseek usernames of the people you download from, file names, and the paths of requests. It never logs the slskd API key or the token. Anyone who can read your journal can read this. Soulseek itself shows other users your username and what you search for and download, as with any Soulseek client.
-
-The env file holds the API key and the token, so the script makes it readable by root only (mode 600).
-
-## Lawful use
-
-Use SlskSource only for music you have the right to have. What you download is your responsibility, and so is what you share. Laws differ by country. SlskSource is unofficial and is not affiliated with Soulseek or slskd.
-
-## Install by hand (advanced)
-
-Use this only if you do not want to use the script or Docker.
-
-1. Build the program: `go build -o slsksource ./cmd/slsksource`.
-2. Create a user and the folders, and install the program:
-
-   ```sh
-   sudo useradd --system --no-create-home --shell /usr/sbin/nologin slsksource
-   sudo install -d -o slsksource -g slsksource -m 700 /var/lib/slsksource
-   sudo install -d -m 755 /etc/slsksource
-   sudo install -m 755 slsksource /usr/local/bin/slsksource
-   ```
-
-3. Make the settings file `/etc/slsksource/slsksource.env` (mode 600, see `deploy/slsksource.env.example` and the settings table above). It needs at least `SLSKSOURCE_TOKEN`, `SLSKSOURCE_SLSKD_URL`, `SLSKSOURCE_SLSKD_API_KEY`, `SLSKSOURCE_DOWNLOADS_DIR` and `SLSKSOURCE_INCOMPLETE_DIR`.
-4. Let the service user read slskd's download folders (add it to the group that owns them: `sudo usermod -aG GROUP slsksource`).
-5. Copy `deploy/slsksource.service` to `/etc/systemd/system/`, change its `SupplementaryGroups=` line to that group (or delete the line), then `sudo systemctl enable --now slsksource`.
-
-The unit file, as it is in `deploy/slsksource.service`:
-
-```ini
-[Unit]
-Description=SlskSource (Ether last-resort Soulseek music source plugin)
-After=network-online.target slskd.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=slsksource
-Group=slsksource
-SupplementaryGroups=slskd
-EnvironmentFile=/etc/slsksource/slsksource.env
-ExecStart=/usr/local/bin/slsksource
-Restart=on-failure
-RestartSec=5
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/slsksource
-ReadOnlyPaths=/etc/slsksource
-MemoryMax=200M
-
-[Install]
-WantedBy=multi-user.target
-```
-
-## For developers
-
-Build and test commands, the manifest and the routes are in [docs/development.md](docs/development.md).
+- [docs/manual-install.md](docs/manual-install.md): install slskd and SlskSource by hand, the Docker route by hand, the SOCKS5 kill switch.
+- [docs/reference.md](docs/reference.md): addresses per layout, every setting, slskd settings, Ether in Docker.
+- [docs/development.md](docs/development.md): build, test, manifest and routes.
 
 License: GPL-3.0-only.

@@ -8,6 +8,8 @@ set -euo pipefail
 
 PROG=$(basename "$0")
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=lib.sh
+. "$SCRIPT_DIR/lib.sh"
 
 # ---- defaults (each can be set by a flag or by an environment variable) ----
 PREFIX="${SETUP_PREFIX:-}"               # test mode: put every file under this folder
@@ -70,10 +72,6 @@ Run it as root. It asks for what it needs; every question can be answered up fro
 USAGE
 }
 
-say() { printf '%s\n' "$*"; }
-warn() { printf 'WARNING: %s\n' "$*" >&2; }
-die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--binary) BINARY=${2:?--binary needs a path}; shift 2 ;;
@@ -117,50 +115,6 @@ if [ "$NO_SYSTEMD" != 1 ] && ! command -v systemctl >/dev/null 2>&1; then
 	die "systemd was not found. Use the Docker route in the README, or run the binary by hand."
 fi
 command -v curl >/dev/null 2>&1 || die "curl is needed (Debian and Ubuntu: apt install curl)."
-
-interactive() { [ "$NON_INTERACTIVE" != 1 ] && [ -t 0 ]; }
-
-confirm() { # confirm "question" default(y|n)
-	local q=$1 def=${2:-y} ans
-	if [ "$ASSUME_YES" = 1 ]; then return 0; fi
-	if ! interactive; then [ "$def" = y ]; return; fi
-	read -r -p "$q [$([ "$def" = y ] && echo Y/n || echo y/N)] " ans
-	ans=${ans:-$def}
-	case "$ans" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
-}
-
-ask() { # ask VAR "question" default
-	local __var=$1 q=$2 def=${3:-} ans
-	if ! interactive; then
-		[ -n "${!__var}" ] || printf -v "$__var" '%s' "$def"
-		return
-	fi
-	read -r -p "$q${def:+ [$def]} " ans
-	printf -v "$__var" '%s' "${ans:-$def}"
-}
-
-# curl_h "Header: value" curl-args...  The header goes to curl on stdin, never on
-# its command line, so a key or token does not show in `ps`.
-curl_h() {
-	local h=$1
-	shift
-	h=${h//\\/\\\\}
-	h=${h//\"/\\\"}
-	printf 'header = "%s"\n' "$h" | curl -K - "$@"
-}
-
-ask_secret() { # ask_secret VAR "question"  (nothing is shown while typing)
-	local __var=$1 q=$2 ans
-	interactive || return 0
-	read -r -s -p "$q " ans
-	echo
-	printf -v "$__var" '%s' "$ans"
-}
-
-env_get() { # env_get KEY: value from an existing env file (not sourced, only read)
-	[ -f "$ENV_FILE" ] || return 0
-	grep -E "^$1=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true
-}
 
 # ---- uninstall ----
 if [ "$UNINSTALL" = 1 ]; then
@@ -226,10 +180,10 @@ probe_slskd() { # probe_slskd URL KEY -> sets PROBE_CODE, PROBE_BODY
 	PROBE_BODY=${PROBE_BODY%$'\n'*}
 }
 
-[ -n "$SLSKD_URL" ] || SLSKD_URL=$(env_get SLSKSOURCE_SLSKD_URL)
-[ -n "$SLSKD_KEY" ] || SLSKD_KEY=$(env_get SLSKSOURCE_SLSKD_API_KEY)
-[ -n "$DOWNLOADS_DIR" ] || DOWNLOADS_DIR=$(env_get SLSKSOURCE_DOWNLOADS_DIR)
-[ -n "$INCOMPLETE_DIR" ] || INCOMPLETE_DIR=$(env_get SLSKSOURCE_INCOMPLETE_DIR)
+[ -n "$SLSKD_URL" ] || SLSKD_URL=$(env_get "$ENV_FILE" SLSKSOURCE_SLSKD_URL)
+[ -n "$SLSKD_KEY" ] || SLSKD_KEY=$(env_get "$ENV_FILE" SLSKSOURCE_SLSKD_API_KEY)
+[ -n "$DOWNLOADS_DIR" ] || DOWNLOADS_DIR=$(env_get "$ENV_FILE" SLSKSOURCE_DOWNLOADS_DIR)
+[ -n "$INCOMPLETE_DIR" ] || INCOMPLETE_DIR=$(env_get "$ENV_FILE" SLSKSOURCE_INCOMPLETE_DIR)
 
 if [ -z "$SLSKD_URL" ]; then
 	probe_slskd http://127.0.0.1:5030 ""
@@ -245,7 +199,7 @@ if [ -z "$SLSKD_URL" ]; then
 	fi
 fi
 # No default is offered when nothing answered at the usual address.
-ask SLSKD_URL "Address of slskd, for example http://127.0.0.1:5030:" "$SLSKD_URL"
+ask -a SLSKD_URL "Address of slskd, for example http://127.0.0.1:5030:" "$SLSKD_URL"
 case "$SLSKD_URL" in http://* | https://*) ;; *) die "the slskd address must start with http:// or https:// (got: $SLSKD_URL)" ;; esac
 SLSKD_URL=${SLSKD_URL%/}
 
@@ -276,7 +230,7 @@ while :; do
 		000)
 			warn "nothing answered at $SLSKD_URL (wrong address, or slskd is not running)."
 			if interactive && [ "$tries" -lt 2 ]; then
-				ask SLSKD_URL "Address of slskd, for example http://127.0.0.1:5030:" ""
+				ask -a SLSKD_URL "Address of slskd, for example http://127.0.0.1:5030:" ""
 				SLSKD_URL=${SLSKD_URL%/}
 			fi ;;
 		*) warn "slskd answered with HTTP $PROBE_CODE at $SLSKD_URL." ;;
@@ -289,8 +243,8 @@ while :; do
 	fi
 done
 
-ask DOWNLOADS_DIR "Folder where slskd puts finished downloads:" "/var/lib/slskd/downloads"
-ask INCOMPLETE_DIR "Folder where slskd puts unfinished downloads:" "/var/lib/slskd/incomplete"
+ask -a DOWNLOADS_DIR "Folder where slskd puts finished downloads:" "/var/lib/slskd/downloads"
+ask -a INCOMPLETE_DIR "Folder where slskd puts unfinished downloads:" "/var/lib/slskd/incomplete"
 [ "${DOWNLOADS_DIR#/}" != "$DOWNLOADS_DIR" ] || die "the downloads folder must be a full path starting with /"
 [ "${INCOMPLETE_DIR#/}" != "$INCOMPLETE_DIR" ] || die "the incomplete folder must be a full path starting with /"
 for d in "$DOWNLOADS_DIR" "$INCOMPLETE_DIR"; do
@@ -312,16 +266,16 @@ SHARE
 fi
 
 # ---- 2b. how is SlskSource added to Ether ----
-[ -n "$ETHER_URL" ] || ETHER_URL=$(env_get SLSKSOURCE_ETHER_URL)
+[ -n "$ETHER_URL" ] || ETHER_URL=$(env_get "$ENV_FILE" SLSKSOURCE_ETHER_URL)
 if [ -z "$ETHER_URL" ] && [ -z "$PAIRING_CODE" ] && interactive; then
 	say ""
 	say "How do you add SlskSource to Ether?"
 	say "  1) I installed the package in Ether (Plugins > Add > upload the .etherpkg)"
 	say "  2) I will paste an address into Ether"
 	ROUTE=2
-	ask ROUTE "Choose 1 or 2:" "2"
+	ask -a ROUTE "Choose 1 or 2:" "2"
 	if [ "$ROUTE" = 1 ]; then
-		ask ETHER_URL "Address of Ether, for example http://192.168.1.20:8096:" ""
+		ask -a ETHER_URL "Address of Ether, for example http://192.168.1.20:8096:" ""
 		ask_secret PAIRING_CODE "Pairing code from Ether (Plugins > SlskSource > Pair; typing is hidden, leave empty if already paired):"
 	fi
 fi
@@ -337,7 +291,7 @@ fi
 # ---- 3. where does Ether run ----
 if [ -z "$ETHER_HOST" ] && [ -z "$LISTEN" ] && interactive; then
 	if ! confirm "Does Ether run on THIS machine?" y; then
-		ask ETHER_HOST "Name or address of this machine as Ether sees it (for example 192.168.1.20):" ""
+		ask -a ETHER_HOST "Name or address of this machine as Ether sees it (for example 192.168.1.20):" ""
 	fi
 fi
 PORT=7010
@@ -366,9 +320,9 @@ else
 fi
 
 # ---- token: reuse on a second run, so the address already in Ether stays valid ----
-[ -n "$TOKEN" ] || TOKEN=$(env_get SLSKSOURCE_TOKEN)
+[ -n "$TOKEN" ] || TOKEN=$(env_get "$ENV_FILE" SLSKSOURCE_TOKEN)
 if [ -z "$TOKEN" ]; then
-	TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+	TOKEN=$(gen)
 fi
 
 # ---- 4. user and folders ----
@@ -417,16 +371,16 @@ chmod 0600 "$NEW_ENV"
 			[ "$skip" = 1 ] || printf '%s\n' "$line"
 		done <"$ENV_FILE"
 	fi
-	[ -z "$ETHER_URL" ] || say "SLSKSOURCE_ETHER_URL=$ETHER_URL"
-	[ -z "$PAIRING_CODE" ] || say "ETHER_PAIRING_CODE=$PAIRING_CODE"
-	say "SLSKSOURCE_LISTEN=$LISTEN"
-	say "SLSKSOURCE_TOKEN=$TOKEN"
-	say "SLSKSOURCE_STATE_DIR=$SERVICE_STATE_DIR"
-	[ -z "$PUBLIC_URL" ] || say "SLSKSOURCE_PUBLIC_URL=$PUBLIC_URL"
-	say "SLSKSOURCE_SLSKD_URL=$SLSKD_URL"
-	say "SLSKSOURCE_SLSKD_API_KEY=$SLSKD_KEY"
-	say "SLSKSOURCE_DOWNLOADS_DIR=$DOWNLOADS_DIR"
-	say "SLSKSOURCE_INCOMPLETE_DIR=$INCOMPLETE_DIR"
+	[ -z "$ETHER_URL" ] || say "SLSKSOURCE_ETHER_URL=$(env_quote "$ETHER_URL")"
+	[ -z "$PAIRING_CODE" ] || say "ETHER_PAIRING_CODE=$(env_quote "$PAIRING_CODE")"
+	say "SLSKSOURCE_LISTEN=$(env_quote "$LISTEN")"
+	say "SLSKSOURCE_TOKEN=$(env_quote "$TOKEN")"
+	say "SLSKSOURCE_STATE_DIR=$(env_quote "$SERVICE_STATE_DIR")"
+	[ -z "$PUBLIC_URL" ] || say "SLSKSOURCE_PUBLIC_URL=$(env_quote "$PUBLIC_URL")"
+	say "SLSKSOURCE_SLSKD_URL=$(env_quote "$SLSKD_URL")"
+	say "SLSKSOURCE_SLSKD_API_KEY=$(env_quote "$SLSKD_KEY")"
+	say "SLSKSOURCE_DOWNLOADS_DIR=$(env_quote "$DOWNLOADS_DIR")"
+	say "SLSKSOURCE_INCOMPLETE_DIR=$(env_quote "$INCOMPLETE_DIR")"
 } >"$NEW_ENV"
 mv -f "$NEW_ENV" "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
@@ -507,20 +461,16 @@ fi
 # ---- 8. wait until it answers ----
 BASE="http://$LISTEN_HOST:$PORT"
 case "$LISTEN_HOST" in 0.0.0.0 | '[::]' | '::' | '') BASE="http://127.0.0.1:$PORT" ;; esac
-i=0
-until curl -fsS -m 3 -o /dev/null "$BASE/manifest.json" 2>/dev/null; do
-	i=$((i + 1))
-	if [ "$i" -ge "$WAIT_SECS" ]; then
-		if [ "$NO_SYSTEMD" = 1 ]; then
-			warn "last lines of $LOG_FILE:"
-			tail -n 10 "$LOG_FILE" >&2 || true
-		else
-			warn "see why with:  journalctl -u slsksource -n 30"
-		fi
-		die "the service did not answer at $BASE within $WAIT_SECS seconds."
+manifest_up() { curl -fsS -m 3 -o /dev/null "$BASE/manifest.json"; }
+if ! wait_until "" "$WAIT_SECS" manifest_up; then
+	if [ "$NO_SYSTEMD" = 1 ]; then
+		warn "last lines of $LOG_FILE:"
+		tail -n 10 "$LOG_FILE" >&2 || true
+	else
+		warn "see why with:  journalctl -u slsksource -n 30"
 	fi
-	sleep 1
-done
+	die "the service did not answer at $BASE within $WAIT_SECS seconds."
+fi
 say "The service answers at $BASE."
 HEALTH=$(curl_h "X-Ether-Plugin-Credential: $TOKEN" -sS -m 10 "$BASE/ether/health" 2>/dev/null || true)
 case "$HEALTH" in

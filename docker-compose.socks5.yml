@@ -1,0 +1,12 @@
+# Add-on: slskd's Soulseek traffic through a SOCKS5 proxy (SOCKS5_* in .env).
+# Use with:  docker compose -f docker-compose.yml -f docker-compose.socks5.yml up -d --build
+services:
+  slskd:
+    environment:
+      SLSKD_SLSK_PROXY_ENABLED: "true"
+      SLSKD_SLSK_PROXY_ADDRESS: "${SOCKS5_HOST:?set SOCKS5_HOST in .env}"
+      SLSKD_SLSK_PROXY_PORT: "${SOCKS5_PORT:-1080}"
+      SLSKD_SLSK_PROXY_USERNAME: "${SOCKS5_USERNAME:-}"
+      SLSKD_SLSK_PROXY_PASSWORD: "${SOCKS5_PASSWORD:-}"
+    ports: !override
+      - "127.0.0.1:5030:5030" # peers cannot connect in through a SOCKS5 proxy, so 50300 is not published

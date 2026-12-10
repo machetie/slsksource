@@ -1,0 +1,43 @@
+# slskd configuration for the script route (systemd), as used on the reference setup.
+# Copy to /etc/slskd/slskd.yml, fill in the CHANGE-ME values, then:
+#   sudo chown root:slskd /etc/slskd/slskd.yml && sudo chmod 640 /etc/slskd/slskd.yml
+# The Docker route does not use this file: docker-compose.yml sets the same things with SLSKD_* variables.
+web:
+  port: 5030
+  ip_address: 127.0.0.1 # the web page and API answer on this machine only
+  https:
+    disabled: true
+  authentication:
+    disabled: false
+    api_keys:
+      slsksource:
+        key: CHANGE-ME-random-key # make one: head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'
+        role: administrator
+        cidr: 127.0.0.1/32 # only SlskSource on this machine may use the key
+soulseek:
+  username: CHANGE-ME # a new name creates a free Soulseek account on first login
+  password: CHANGE-ME
+  listen_port: 50300 # forward this TCP port on your router (or VPN) so more peers can reach you
+  description: ""
+  connection:
+    # Optional: send all Soulseek traffic through a SOCKS5 proxy (see "Hide your address" in the README).
+    # Pair it with deploy/slskd-killswitch.nft.example so slskd can never go out without the proxy.
+    proxy:
+      enabled: false
+      address: CHANGE-ME.example.com
+      port: 1080
+      username: CHANGE-ME
+      password: CHANGE-ME
+directories:
+  downloads: /var/lib/slskd/downloads
+  incomplete: /var/lib/slskd/incomplete
+shares:
+  # What other Soulseek users may download from you. The reference setup shares its downloads folder.
+  # Leave the list empty to share nothing (some peers then refuse to send to you). See "Sharing" in the README.
+  directories:
+    - /var/lib/slskd/downloads
+retention:
+  files:
+    complete: 43200 # minutes: finished downloads are deleted after 30 days
+    incomplete: 1440 # minutes: unfinished downloads are deleted after 1 day
+remote_configuration: false

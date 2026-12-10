@@ -2,3 +2,6 @@
 *.test
 .claude/
 /dist/
+vpn.env
+.env
+/data/

@@ -1,0 +1,31 @@
+# systemd unit for slskd installed from its downloaded program file (script route).
+# Expects: user and group "slskd", the program at /opt/slskd/slskd, the config at /etc/slskd/slskd.yml,
+# and /var/lib/slskd/{data,downloads,incomplete} owned by slskd. See "Install slskd (script route)" in the README.
+# Using the SOCKS5 kill switch? Uncomment the two slskd-killswitch lines so slskd never starts without it.
+[Unit]
+Description=slskd (Soulseek client)
+After=network-online.target
+Wants=network-online.target
+#After=network-online.target slskd-killswitch.service
+#Requires=slskd-killswitch.service
+
+[Service]
+Type=simple
+User=slskd
+Group=slskd
+UMask=0027
+ExecStart=/opt/slskd/slskd --app-dir /var/lib/slskd/data --config /etc/slskd/slskd.yml
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/slskd
+ReadOnlyPaths=/etc/slskd
+MemoryMax=1G
+CPUQuota=150%
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

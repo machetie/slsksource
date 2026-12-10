@@ -1,6 +1,4 @@
-# slskd (the Soulseek client) and SlskSource together.
-# Copy .env.example to .env, fill it in, then:  docker compose up -d
-# Folders under ./data are created by you first: see the README ("Docker route").
+# slskd (the Soulseek client) and SlskSource together. Use with:  docker compose up -d
 services:
   slskd:
     image: slskd/slskd:0.26.2 # a released version, not latest: a new slskd can change its settings names
@@ -40,6 +38,10 @@ services:
       SLSKSOURCE_SLSKD_API_KEY: "${SLSKD_API_KEY}"
       SLSKSOURCE_DOWNLOADS_DIR: /downloads
       SLSKSOURCE_INCOMPLETE_DIR: /incomplete
+      # Package route only: Ether's address as seen from this container, and the one-use code from
+      # Ether > Plugins > SlskSource > Pair. Leave empty for the "add by address" route.
+      SLSKSOURCE_ETHER_URL: "${ETHER_URL_FOR_PAIRING:-}"
+      ETHER_PAIRING_CODE: "${ETHER_PAIRING_CODE:-}"
     ports:
       - "${SLSKSOURCE_BIND:-127.0.0.1}:7010:7010"
     volumes:

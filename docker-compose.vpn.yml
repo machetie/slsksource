@@ -1,0 +1,24 @@
+# Add-on: slskd inside a VPN (gluetun), with gluetun's kill switch.
+# Use with:  docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d --build
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3.41 # v3.41 or newer: containers on gluetun reach other containers by name
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file:
+      - vpn.env
+    ports:
+      - "127.0.0.1:5030:5030" # slskd web page, this machine only (slskd now lives in gluetun's network)
+
+  slskd:
+    network_mode: "service:gluetun"
+    depends_on:
+      - gluetun
+    ports: !reset [] # ports are published on gluetun instead
+
+  slsksource:
+    environment:
+      SLSKSOURCE_SLSKD_URL: http://gluetun:5030 # slskd is reached through gluetun's name

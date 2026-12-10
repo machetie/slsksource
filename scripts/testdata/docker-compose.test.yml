@@ -1,0 +1,17 @@
+# Test only: swaps the real slskd for scripts/testdata/fake_slskd.py so the Docker route can be tried
+# without a Soulseek account. Used with:  scripts/install.sh --compose-extra scripts/testdata/docker-compose.test.yml ...
+# (relative paths here are relative to the first compose file, docker-compose.yml)
+services:
+  slskd:
+    image: python:3.13-alpine
+    command: ["python3", "/fake_slskd.py", "5030", "${SLSKD_API_KEY}", "0.0.0.0"]
+    environment: !reset {}
+    volumes: !override
+      - ./scripts/testdata/fake_slskd.py:/fake_slskd.py:ro
+      - ./data/downloads:/downloads
+      - ./data/incomplete:/incomplete
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 5030), 2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
