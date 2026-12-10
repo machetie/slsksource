@@ -4,7 +4,26 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
-## 0.3.0 (unreleased)
+## 0.3.1 (2026-12-11)
+
+- Guided installer `scripts/install.sh` (one command, also as `bash <(curl ...)`): Docker or systemd; Ether on this machine,
+  in Docker bridge mode or on another machine; package (pairing) or by address; Soulseek login; hide your address with a
+  gluetun VPN, a SOCKS5 proxy (systemd: with an nftables kill switch and `slskd-proxy-pick`) or nothing; sharing; download
+  retention. Prints the next steps for Ether. `--dry-run`, `--uninstall`, `--non-interactive`.
+- `scripts/lib.sh`: helpers shared by `install.sh`, `setup.sh` and `make-env.sh`.
+- `deploy/`: `slskd.yml.example`, `slskd.service`, SOCKS5 kill switch (`slskd-killswitch.nft.example` + unit),
+  `slskd-proxy-pick.sh` + drop-in.
+- Docker add-ons: `docker-compose.vpn.yml` + `vpn.env.example` (gluetun), `docker-compose.socks5.yml`,
+  `docker-compose.ether-network.yml` (Ether in Docker bridge mode). `docker-compose.yml` passes the pairing variables.
+- A new `ETHER_PAIRING_CODE` replaces the saved pairing: the service drops its old credential when the code differs
+  from the one that last paired (`pairing-code.sha256` in the state folder); a used code left in the env changes nothing.
+- README rewritten as a short friend guide; manual routes in `docs/manual-install.md`, reference in `docs/reference.md`,
+  including how Ether's own outbound proxy relates to slskd.
+- Review fixes (live since 2026-12-11): one deadline per press in the fallback, no blocking revive on open, spare entries
+  stay in use, old failures forgotten when a user returns; an unknown download state is not a refusal; `Store.Add`
+  recomputes Lossless; zero-size copies handled.
+
+## 0.3.0 (2026-12-08)
 
 - Package install with pairing: `ETHER_URL` (or `SLSKSOURCE_ETHER_URL`) and `ETHER_PAIRING_CODE` make the service dial Ether's tunnel
   and pair; the credential is saved in the state folder and reused after a restart. The HTTP server keeps running, so the
