@@ -26,6 +26,7 @@ You can copy all of it, or only the parts you want. The next sections say how.
 
 - A Linux machine that will run slskd and SlskSource, with systemd (Debian, Ubuntu and similar) or Docker with the compose plugin.
 - Ether, already running, with Plex set up. Use Ether 0.3.30 or newer: the package route (pairing) needs it. Ether must be able to reach the machine that runs SlskSource.
+- slskd 0.26.2: the version `scripts/install.sh` installs and `docker-compose.yml` pins (a released version, not `latest`; raise it on purpose when you want a newer one). The steps below call it "the pinned slskd".
 - A Soulseek account. It is free: slskd creates it the first time you log in with a new name and password.
 - A Music plugin build that plays releases from source plugins like this one. The stock Music plugin 0.3.3 does not do this yet. The change is in the open pull request <https://github.com/braedonsaunders/ether-plugin-music/pull/9>. Until it is released, the person who gave you this plugin gives you the package too.
 - A VPN or a SOCKS5 proxy is recommended, so peers on Soulseek do not see your home address. See "Hide your address (VPN or SOCKS5 proxy)".
@@ -70,7 +71,7 @@ It asks, in this order. Every question shows a default in brackets.
 Then it:
 
 - Docker: writes `.env` and `data/slskd/slskd.yml` (and `vpn.env` for gluetun), creates the data folders, writes `COMPOSE_FILE` into `.env` so a plain `docker compose up -d` keeps working, starts everything and waits until it is healthy.
-- systemd: installs slskd 0.26.2, writes its config and unit, adds the kill switch for a proxy, starts slskd, waits until it is logged in to Soulseek, and then runs `scripts/setup.sh` for SlskSource. If slskd already answers on `127.0.0.1:5030`, it keeps it and asks for its API key and folders instead. In that case it changes nothing in that slskd: `--hide socks5` sets no proxy and installs no kill switch. Add them by hand: see "systemd with a SOCKS5 proxy and a kill switch" below (the `deploy/` files).
+- systemd: installs the pinned slskd, writes its config and unit, adds the kill switch for a proxy, starts slskd, waits until it is logged in to Soulseek, and then runs `scripts/setup.sh` for SlskSource. If slskd already answers on `127.0.0.1:5030`, it keeps it and asks for its API key and folders instead. In that case it changes nothing in that slskd: `--hide socks5` sets no proxy and installs no kill switch. Add them by hand: see "systemd with a SOCKS5 proxy and a kill switch" below (the `deploy/` files).
 - Ends with a "next steps in Ether" block: what to upload or paste, which local host to allow, and notes that fit your answers.
 
 Options:
@@ -130,9 +131,9 @@ Settings you save on the plugin page in Ether reach the service through this con
 
 ## Install slskd (script route)
 
-The script route needs slskd on the machine first. `scripts/install.sh` does this for you. By hand, with systemd:
+The script route needs slskd on the machine first. By hand, with systemd (`scripts/install.sh` does this for you):
 
-1. Download slskd 0.26.2 for your machine from <https://github.com/slskd/slskd/releases/tag/0.26.2>: `slskd-0.26.2-linux-x64.zip`, or `slskd-0.26.2-linux-arm64.zip` on a 64-bit ARM machine. Unpack it into `/opt/slskd`.
+1. Download the pinned slskd for your machine from <https://github.com/slskd/slskd/releases> (the release tagged with that version): `slskd-VERSION-linux-x64.zip`, or `slskd-VERSION-linux-arm64.zip` on a 64-bit ARM machine. Unpack it into `/opt/slskd`.
 2. Make the user and folders:
 
    ```sh
@@ -185,7 +186,7 @@ The token does not protect the play links (`/play/...`). They only serve files o
 
 ## Docker route
 
-This starts slskd and SlskSource together. You need Docker with the compose plugin. The compose file pins slskd to the released version `0.26.2` (not `latest`); raise it on purpose when you want a newer slskd. `scripts/install.sh` does these steps for you.
+This starts slskd and SlskSource together. You need Docker with the compose plugin. `scripts/install.sh` does these steps for you.
 
 1. Make the settings file. This writes `.env` with a random slskd API key, slskd web password and SlskSource token, and your user and group numbers. It never overwrites an existing `.env`, and it does not print the secrets:
 
@@ -217,7 +218,7 @@ This starts slskd and SlskSource together. You need Docker with the compose plug
 
 By default `docker-compose.yml` lists no shared folders, so the Docker route shares nothing on Soulseek. See "Sharing".
 
-slskd's file retention has no environment variable. To delete old downloads, put `retention.files.complete` and `retention.files.incomplete` (minutes) in `data/slskd/slskd.yml`, the same as in `deploy/slskd.yml.example`. `scripts/install.sh` writes this file for you.
+slskd's file retention has no environment variable. To delete old downloads, put `retention.files.complete` and `retention.files.incomplete` (minutes) in `data/slskd/slskd.yml`, the same as in `deploy/slskd.yml.example`.
 
 ## Ether runs in Docker
 
@@ -448,34 +449,7 @@ Use this only if you do not want to use the script or Docker.
 4. Let the service user read slskd's download folders (add it to the group that owns them: `sudo usermod -aG GROUP slsksource`).
 5. Copy `deploy/slsksource.service` to `/etc/systemd/system/`, change its `SupplementaryGroups=` line to that group (or delete the line), then `sudo systemctl enable --now slsksource`.
 
-The unit file, as it is in `deploy/slsksource.service`:
-
-```ini
-[Unit]
-Description=SlskSource (Ether last-resort Soulseek music source plugin)
-After=network-online.target slskd.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=slsksource
-Group=slsksource
-SupplementaryGroups=slskd
-EnvironmentFile=/etc/slsksource/slsksource.env
-ExecStart=/usr/local/bin/slsksource
-Restart=on-failure
-RestartSec=5
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/slsksource
-ReadOnlyPaths=/etc/slsksource
-MemoryMax=200M
-
-[Install]
-WantedBy=multi-user.target
-```
+The unit file is [deploy/slsksource.service](deploy/slsksource.service).
 
 ## For developers
 

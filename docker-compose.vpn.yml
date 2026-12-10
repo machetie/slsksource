@@ -1,7 +1,5 @@
-# Add-on: run slskd inside a VPN (gluetun). Every byte slskd sends goes through the VPN, and gluetun's
-# firewall blocks all slskd traffic while the VPN is down (a built-in kill switch).
+# Add-on: slskd inside a VPN (gluetun), with gluetun's kill switch.
 # Use with:  docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d --build
-# Put your VPN provider's gluetun settings in vpn.env (copy vpn.env.example). Needs /dev/net/tun on the host.
 services:
   gluetun:
     image: qmcgaw/gluetun:v3.41 # v3.41 or newer: containers on gluetun reach other containers by name

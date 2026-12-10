@@ -1,6 +1,4 @@
-# slskd (the Soulseek client) and SlskSource together.
-# Copy .env.example to .env, fill it in, then:  docker compose up -d
-# Folders under ./data are created by you first: see the README ("Docker route").
+# slskd (the Soulseek client) and SlskSource together. Use with:  docker compose up -d
 services:
   slskd:
     image: slskd/slskd:0.26.2 # a released version, not latest: a new slskd can change its settings names

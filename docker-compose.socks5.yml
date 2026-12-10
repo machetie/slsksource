@@ -1,7 +1,5 @@
-# Add-on: send slskd's Soulseek traffic through a SOCKS5 proxy (many VPN providers include one).
+# Add-on: slskd's Soulseek traffic through a SOCKS5 proxy (SOCKS5_* in .env).
 # Use with:  docker compose -f docker-compose.yml -f docker-compose.socks5.yml up -d --build
-# Fill in SOCKS5_* in .env. A proxy hides your address from peers but does not encrypt the traffic, and
-# Docker has no kill switch here: prefer docker-compose.vpn.yml when your provider offers a real VPN.
 services:
   slskd:
     environment:

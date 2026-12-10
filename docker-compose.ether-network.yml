@@ -1,11 +1,4 @@
-# Add-on for when Ether itself runs in Docker WITHOUT host networking (bridge mode, Docker Desktop).
-# It puts SlskSource on Ether's Docker network so Ether reaches it as http://slsksource:7010.
-# (Ether's own example compose uses network_mode: host; then you do NOT need this file: 127.0.0.1 works.)
-#
-# Find Ether's network:  docker inspect ether --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
-# and set ETHER_DOCKER_NETWORK to it in .env. Also set in .env:
-#   SLSKSOURCE_PUBLIC_URL=http://slsksource:7010
-#   ETHER_URL_FOR_PAIRING=http://ether:32400   (Ether's container name and port; only for the package route)
+# Add-on: SlskSource joins Ether's Docker network (ETHER_DOCKER_NETWORK in .env) as http://slsksource:7010.
 # Use with:  docker compose -f docker-compose.yml -f docker-compose.ether-network.yml up -d --build
 services:
   slsksource:
