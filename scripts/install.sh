@@ -152,6 +152,8 @@ if [ "$DRY_RUN" = 1 ]; then REAL=0 MODE_LABEL=dry-run; elif [ -n "$PREFIX" ]; th
 
 # ---- 0. find the checkout, or fetch it (the curl one-liner) ----
 SELF_DIR=$( (cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || true)
+# say/die here are the bootstrap copies defined at the top; lib.sh (sourced below) redefines the same ones.
+# shellcheck disable=SC2218
 if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/../docker-compose.yml" ] && [ -f "$SELF_DIR/../go.mod" ]; then
 	ROOT=$(cd "$SELF_DIR/.." && pwd)
 else
