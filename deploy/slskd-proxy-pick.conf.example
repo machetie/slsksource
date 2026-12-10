@@ -1,0 +1,6 @@
+# systemd drop-in: runs slskd-proxy-pick before every slskd start (the + runs it as root).
+# Install:  sudo install -m 755 deploy/slskd-proxy-pick.sh /usr/local/sbin/slskd-proxy-pick
+#           sudo mkdir -p /etc/systemd/system/slskd.service.d
+#           copy this file there as proxy-pick.conf, put your proxy host and port in, then: sudo systemctl daemon-reload
+[Service]
+ExecStartPre=+/usr/local/sbin/slskd-proxy-pick CHANGE-ME.example.com 1080
