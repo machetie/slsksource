@@ -99,7 +99,7 @@ Allowing the local host in permissions is not needed to add the plugin (Ether 0.
 | Health says a folder "cannot be read" | Wrong folder path, or the service user cannot open it | Use the full path of slskd's downloads and incomplete folders. Give the service user the group that owns them, then run the script again. |
 | Ether says the plugin is blocked or the play link fails | The grant for the local host is missing, or the address is wrong | Allow the local host from [the layout table](docs/reference.md#pick-your-layout) in the plugin's permissions. When Ether runs on another machine or in Docker, set `SLSKSOURCE_PUBLIC_URL`. |
 | Ether in Docker (bridge mode) cannot reach SlskSource at `127.0.0.1` | In bridge mode `127.0.0.1` is Ether's own container | Put SlskSource on Ether's network (`docker-compose.ether-network.yml`, [details](docs/reference.md#ether-in-docker-details)) or use the machine's LAN address. |
-| Ether's outbound proxy is on and SlskSource is unreachable or the play link fails | Ether sends a Docker name (for example `slsksource`) to its proxy. Loopback and plain private addresses are bypassed already | Add `slsksource` to the Bypass list in Ether's Settings > Outbound internet. |
+| Ether's outbound proxy is on and SlskSource is unreachable or the play link fails | Ether sends a Docker name (for example `slsksource`) to its proxy. Loopback and plain private addresses are bypassed already | Add `slsksource` to "Names that stay on this network" in Ether's Settings > Outbound internet. |
 | Ether says "unauthorized" (HTTP 401) | The token in the address is missing or wrong | Add the plugin again with the exact address the script printed. |
 | Searches find nothing | A rare album, or the search budget is used up, or slskd is not logged in | Try a more common album. Wait a few minutes. Check the health line above. |
 | The first play is slow | A search takes about 5 to 6 seconds, and a slow peer takes up to 20 seconds to start sending | Wait. SlskSource asks a second peer when the first stays silent. Slow starts are normal on Soulseek. |
@@ -126,13 +126,18 @@ Put `SOCKS5_HOST`, `SOCKS5_PORT` (default 1080), `SOCKS5_USERNAME` and `SOCKS5_P
 
 `scripts/install.sh --hide socks5` sets up the proxy, an nftables kill switch and a helper that picks a working proxy address, when it installs slskd itself. For a slskd that already runs, follow [docs/manual-install.md](docs/manual-install.md#systemd-with-a-socks5-proxy-and-a-kill-switch).
 
-### Already using a proxy or gluetun for Ether?
+### Using Ether's built-in proxy (Settings > Outbound internet)
 
-Ether's outbound proxy (Settings > Outbound internet) carries only Ether's own web requests, never Soulseek traffic, so slskd needs its own setting.
+Ether has its own proxy setting (http, https or socks5). It does **not** hide your Soulseek traffic: it carries only Ether's own web requests (indexers, add-ons and plugins, Live TV, debrid, Usenet), and Soulseek traffic goes from slskd straight to the network, never through Ether. Plugins cannot read Ether's proxy setting either. So switching on Ether's proxy alone leaves slskd on your own address. What you can do is give slskd the same proxy:
 
-- Give slskd the same provider's SOCKS5 proxy, or its own gluetun, or join gluetun's network as `docker-compose.vpn.yml` does.
-- A gluetun can offer a SOCKS5 server (`SOCKS5_ENABLED=on`, port 1080) only in recent images (`qmcgaw/gluetun:latest`), not v3.41. Its HTTP proxy (8888) does not work for slskd. You can point slskd at `gluetun:1080` when its container is on that gluetun's Docker network. This is not automated.
-- If Ether's outbound proxy is on and Ether reaches SlskSource by a Docker name, see the Bypass row above.
+1. In Ether, open Settings > Outbound internet and look at the proxy address.
+2. It starts with `socks5://` (for example `socks5://proxy.example.com:1080`): give slskd the same host, port and login.
+   - Installer: `SOCKS5_PASSWORD=... ./scripts/install.sh --hide socks5 --socks-host proxy.example.com --socks-port 1080 --socks-user NAME`.
+   - Docker by hand: put the same values in `SOCKS5_HOST`, `SOCKS5_PORT`, `SOCKS5_USERNAME`, `SOCKS5_PASSWORD` in `.env` and use `docker-compose.socks5.yml` (above).
+3. It starts with `http://` or `https://` (for example gluetun's `http://gluetun:8888`): slskd cannot use an HTTP proxy. Use the same VPN account in slskd's own gluetun instead (`docker-compose.vpn.yml`, above). Or, with a gluetun image that has a SOCKS5 server (`qmcgaw/gluetun:latest`, `SOCKS5_ENABLED=on`; not in v3.41), point slskd at `gluetun:1080`. That only works when slskd's container is on that gluetun's Docker network, and the installer does not set it up.
+4. Ether's preset "Gluetun with SOCKS enabled" (`socks5://gluetun:1080`) is that same case: slskd can share it the way step 3 describes.
+
+Ether's proxy and SlskSource together: Ether always reaches `127.0.0.1` and plain private addresses (like `192.168.1.20`) directly. When Ether reaches SlskSource by a Docker name (`slsksource`, bridge mode) and the proxy's "Stremio addons and plugins" switch is on, add `slsksource` to "Names that stay on this network" on that page, or Ether sends its calls to SlskSource through the proxy and they fail.
 
 ## Good to know
 
