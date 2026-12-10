@@ -29,7 +29,7 @@ You can copy all of it, or only the parts you want. The next sections say how.
 - A Soulseek account. It is free: slskd creates it the first time you log in with a new name and password.
 - A Music plugin build that plays releases from source plugins like this one. The stock Music plugin 0.3.3 does not do this yet. The change is in the open pull request <https://github.com/braedonsaunders/ether-plugin-music/pull/9>. Until it is released, the person who gave you this plugin gives you the package too.
 - A VPN or a SOCKS5 proxy is recommended, so peers on Soulseek do not see your home address. See "Hide your address (VPN or SOCKS5 proxy)".
-- For the script routes: `curl`. For SlskSource: either a ready-made `slsksource` program file or Go (the version named in `go.mod`) to build it.
+- For the script routes: `curl`. For the systemd route also `unzip` (the script unpacks slskd) and, for the SOCKS5 kill switch, `nftables` (`nft`); on Debian and Ubuntu: `sudo apt install curl unzip nftables`. For SlskSource: either a ready-made `slsksource` program file or Go (the version named in `go.mod`) to build it.
 
 Ports:
 
@@ -70,7 +70,7 @@ It asks, in this order. Every question shows a default in brackets.
 Then it:
 
 - Docker: writes `.env` and `data/slskd/slskd.yml` (and `vpn.env` for gluetun), creates the data folders, writes `COMPOSE_FILE` into `.env` so a plain `docker compose up -d` keeps working, starts everything and waits until it is healthy.
-- systemd: installs slskd 0.26.2, writes its config and unit, adds the kill switch for a proxy, starts slskd, waits until it is logged in to Soulseek, and then runs `scripts/setup.sh` for SlskSource. If slskd already answers on `127.0.0.1:5030`, it keeps it and asks for its API key and folders instead.
+- systemd: installs slskd 0.26.2, writes its config and unit, adds the kill switch for a proxy, starts slskd, waits until it is logged in to Soulseek, and then runs `scripts/setup.sh` for SlskSource. If slskd already answers on `127.0.0.1:5030`, it keeps it and asks for its API key and folders instead. In that case it changes nothing in that slskd: `--hide socks5` sets no proxy and installs no kill switch. Add them by hand: see "systemd with a SOCKS5 proxy and a kill switch" below (the `deploy/` files).
 - Ends with a "next steps in Ether" block: what to upload or paste, which local host to allow, and notes that fit your answers.
 
 Options:
@@ -124,7 +124,7 @@ This is the recommended route. You need the package (a `.etherpkg` file) and thi
 5. In Ether, open SlskSource > permissions ("On your network") and allow the local host from the layout table, so Ether may fetch play links.
 6. Press Test on the SlskSource page. It should say Ready.
 
-The code works once and expires. After pairing, the service keeps a saved credential in its state folder (`/var/lib/slsksource/credential`) and reconnects by itself after a restart; run the script again without `--pairing-code` and the saved pairing is kept. To pair again, press Pair in Ether and run the script with the new code. `--uninstall` removes the saved credential.
+The code works once and expires. After pairing, the service keeps a saved credential in its state folder (`/var/lib/slsksource/credential`) and reconnects by itself after a restart; run the script again without `--pairing-code` and the saved pairing is kept. To pair again, press Pair in Ether and run the script with the new code: a new code replaces the saved pairing (the script deletes the old saved credential first, in the Docker route `data/slsksource/credential`). `--uninstall` removes the saved credential.
 
 Settings you save on the plugin page in Ether reach the service through this connection. No HTTPS is needed (clean-room tested on Ether 0.3.30). The env file only supplies them until you do.
 
@@ -213,7 +213,7 @@ This starts slskd and SlskSource together. You need Docker with the compose plug
 
    To add a VPN, a proxy or Ether's network, add the extra compose files named in the sections below with `-f`, for example `docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d --build`. Or set `COMPOSE_FILE=docker-compose.yml:docker-compose.vpn.yml` in `.env`, and plain `docker compose up -d` uses them.
 5. Check that both run: `docker compose ps`, then `curl http://127.0.0.1:7010/manifest.json`.
-6. Connect it to Ether. Package route: install the package and press Pair in Ether, put `ETHER_URL_FOR_PAIRING` and `ETHER_PAIRING_CODE` in `.env` (Ether's address as the container sees it, see the layout table), run `docker compose up -d`, and allow the local host from the layout table. Add-by-address route: the address is `http://127.0.0.1:7010/manifest.json?token=YOUR-TOKEN` (the `SLSKSOURCE_TOKEN` value in `.env`); follow "Other way: add by address". If Ether runs on another machine, see the notes in `.env.example`.
+6. Connect it to Ether. Package route: install the package and press Pair in Ether, put `ETHER_URL_FOR_PAIRING` and `ETHER_PAIRING_CODE` in `.env` (Ether's address as the container sees it, see the layout table), delete an old saved pairing with `rm -f data/slsksource/credential` (otherwise it wins over the new code and the first start does not pair; a new code only replaces it when you delete it, `install.sh` does that for you), run `docker compose up -d`, and allow the local host from the layout table. Add-by-address route: the address is `http://127.0.0.1:7010/manifest.json?token=YOUR-TOKEN` (the `SLSKSOURCE_TOKEN` value in `.env`); follow "Other way: add by address". If Ether runs on another machine, see the notes in `.env.example`.
 
 By default `docker-compose.yml` lists no shared folders, so the Docker route shares nothing on Soulseek. See "Sharing".
 
@@ -265,6 +265,8 @@ gluetun is a VPN client in a container. slskd runs inside gluetun's network, and
 This file publishes only the web page on `127.0.0.1:5030` (no incoming port). Docker has no kill switch here: if the proxy setting is wrong, slskd will not connect, but nothing stops it going out directly if you remove the setting. Prefer gluetun when your provider offers a VPN.
 
 ### systemd with a SOCKS5 proxy and a kill switch
+
+`install.sh --hide socks5` does these steps only when it installs slskd itself. With a slskd that already runs, do them by hand as below.
 
 1. Fill in the `soulseek.connection.proxy` block in `/etc/slskd/slskd.yml` (see `deploy/slskd.yml.example`): `enabled: true`, the proxy's address and port, and its login.
 2. Copy `deploy/slskd-killswitch.nft.example` to `/etc/slskd/killswitch.nft` and edit it. It allows slskd to reach only this machine, your DNS server and the proxy. Fill in:

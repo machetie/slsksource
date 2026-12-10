@@ -8,7 +8,7 @@
 # Every question has a flag or an environment variable, so --non-interactive works too: see --help.
 set -euo pipefail
 
-PROG=$(basename "$0")
+PROG=install.sh # not basename "$0": that is a file descriptor number in the bash <(curl ...) form
 REPO_URL="${INSTALL_REPO_URL:-https://github.com/machetie/slsksource}"
 TARBALL_URL="${INSTALL_TARBALL_URL:-https://codeload.github.com/machetie/slsksource/tar.gz/refs/heads/main}"
 SLSKD_VERSION=0.26.2
@@ -282,7 +282,8 @@ UN_DOCKER=0
 UN_SD=0
 if [ -z "$MODE" ] && [ "$UNINSTALL" = 1 ]; then
 	# Undo whatever is found; --docker or --systemd limits it to one.
-	[ -f "$ROOT/.env" ] && docker_ok && UN_DOCKER=1
+	# only when this checkout has containers (a systemd-only machine may still have an .env)
+	[ -f "$ROOT/.env" ] && docker_ok && [ -n "$(docker compose --project-directory "$ROOT" ps -aq 2>/dev/null)" ] && UN_DOCKER=1
 	{ [ -f "$PREFIX/etc/slsksource/slsksource.env" ] || [ -f "$PREFIX/etc/slskd/created-by-install" ]; } && UN_SD=1
 	MODE=docker
 	[ "$UN_SD" != 1 ] || MODE=systemd
@@ -312,14 +313,22 @@ fi
 # ======================================================================================
 if [ "$UNINSTALL" = 1 ]; then
 	say "This undoes what install.sh added. Your downloaded music and data/ are kept."
+	kept=""
 	if [ "$UN_DOCKER" = 1 ] && [ -f "$ROOT/.env" ] && docker_ok; then
 		confirm "Stop and remove the SlskSource and slskd containers (docker compose down)?" y || { say "Nothing was changed."; exit 0; }
 		run docker compose --project-directory "$ROOT" down
-		say "Containers removed. Kept: $ROOT/.env, $ROOT/vpn.env, $ROOT/data/ (delete them by hand if you want them gone)."
+		kept="$ROOT/.env"
+		[ ! -f "$ROOT/vpn.env" ] || kept="$kept, $ROOT/vpn.env"
+		[ ! -d "$ROOT/data" ] || kept="$kept, $ROOT/data/"
+		if [ "$DRY_RUN" = 1 ]; then
+			say "Would remove the containers. Would keep: $kept."
+		else
+			say "Containers removed. Kept: $kept (delete them by hand if you want them gone)."
+		fi
 	fi
 	if [ "$UN_SD" = 1 ]; then
 		SLSKD_MARK="$PREFIX/etc/slskd/created-by-install"
-		confirm "Remove the SlskSource service and, if this script installed it, slskd (units, program, settings)?" n || { say "Nothing was changed."; exit 0; }
+		confirm "Remove the SlskSource service and, if this script installed it, slskd (units, program, settings)?" "$([ "$DRY_RUN" = 1 ] && echo y || echo n)" || { say "Nothing was changed."; exit 0; }
 		if [ -f "$SLSKD_MARK" ] || [ -f "$PREFIX/etc/systemd/system/slskd.service" ]; then
 			if [ -z "$PREFIX" ]; then
 				run systemctl disable --now slskd.service 2>/dev/null || true
@@ -335,7 +344,10 @@ if [ "$UNINSTALL" = 1 ]; then
 				sed -i '/# slskd-proxy-pick/d' /etc/hosts
 			fi
 			if [ -z "$PREFIX" ]; then
-				grep -qx user "$SLSKD_MARK" 2>/dev/null && run userdel slskd || true
+				if grep -qx user "$SLSKD_MARK" 2>/dev/null; then
+					run userdel slskd || true
+					if getent group slskd >/dev/null 2>&1; then run groupdel slskd || true; fi
+				fi
 				run systemctl daemon-reload
 			fi
 			run rm -f "$SLSKD_MARK"
@@ -600,8 +612,26 @@ EOF
 		return
 	fi
 	say "== Docker route: starting =="
-	run docker compose --project-directory "$ROOT" up -d --build
-	[ "$DRY_RUN" != 1 ] || { docker_notes "$public" "$files"; return; }
+	if [ "$ROUTE" = package ] && [ -n "$PAIRING_CODE" ] && [ -f "$ROOT/data/slsksource/credential" ]; then
+		# A new code means a new pairing: a saved credential from an earlier one would win over it.
+		say "Removing the old saved pairing (data/slsksource/credential): the new code replaces it."
+		run rm -f "$ROOT/data/slsksource/credential" || warn "could not delete data/slsksource/credential (owned by root?): delete it with sudo, then run: docker compose up -d"
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		run docker compose --project-directory "$ROOT" up -d --build
+		docker_notes "$public" "$files"
+		return
+	fi
+	local blog
+	blog=$(mktemp)
+	say "Building the SlskSource image (the log is shown only if the build fails) ..."
+	if ! docker compose --project-directory "$ROOT" build >"$blog" 2>&1; then
+		tail -n 40 "$blog" >&2
+		rm -f "$blog"
+		die "docker compose build failed (last lines above)."
+	fi
+	rm -f "$blog"
+	docker compose --project-directory "$ROOT" up -d
 
 	local token i=0
 	token=$(env_value "$target" SLSKSOURCE_TOKEN)
@@ -722,11 +752,25 @@ systemd_route() {
 		need key "--slskd-key (slskd's API key)"
 		ask dl "Folder where slskd puts finished downloads:" /var/lib/slskd/downloads
 		ask inc "Folder where slskd puts unfinished downloads:" /var/lib/slskd/incomplete
-		if [ "$HIDE" != none ]; then warn "your running slskd keeps its own proxy settings; this script does not change them."; fi
+		if [ "$HIDE" != none ]; then warn "your running slskd keeps its own proxy settings and gets no kill switch from this script. To add them by hand see the README, 'systemd with a SOCKS5 proxy and a kill switch'."; fi
 	else
 		key=$(gen)
 		dl=/var/lib/slskd/downloads
 		inc=/var/lib/slskd/incomplete
+		# Every tool this part needs, checked before any user or file is created.
+		local tool missing=""
+		for tool in unzip sha256sum awk getent install; do
+			command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+		done
+		if [ -z "$PREFIX" ]; then
+			for tool in systemctl useradd groupadd; do
+				command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+			done
+		fi
+		if [ -n "$missing" ] && [ "$DRY_RUN" != 1 ]; then
+			die "missing tools:$missing (Debian and Ubuntu: apt install unzip coreutils gawk libc-bin passwd systemd). Install them and run this again."
+		fi
+		[ -z "$missing" ] || warn "missing tools (a real run would stop):$missing"
 		say "== Installing slskd $SLSKD_VERSION =="
 		local asset zip="$SLSKD_ZIP"
 		asset=$(slskd_asset)
@@ -779,7 +823,9 @@ systemd_route() {
 			getent group slskd >/dev/null || groupadd --system slskd
 			if ! id slskd >/dev/null 2>&1; then
 				useradd --system --gid slskd --home-dir /var/lib/slskd --no-create-home --shell /usr/sbin/nologin slskd
-				MARK_USER=1
+				# record it now, so --uninstall removes the user even if a later step fails
+				mkdir -p "$conf_dir"
+				echo user >>"$mark"
 			fi
 			uid=$(id -u slskd)
 		else
@@ -787,7 +833,6 @@ systemd_route() {
 			say "[$([ "$DRY_RUN" = 1 ] && echo dry-run || echo test mode)] would create the system user slskd (the kill switch uses its number)."
 		fi
 		if [ -n "$zip" ] && [ -f "$zip" ]; then
-			command -v unzip >/dev/null 2>&1 || die "unzip is needed (Debian and Ubuntu: apt install unzip)."
 			run mkdir -p "$opt"
 			run unzip -oq "$zip" -d "$opt"
 			run chmod 0755 "$opt/slskd"
@@ -837,7 +882,7 @@ systemd_route() {
 			put "$units/slskd.service" 644 <"$unit_src"
 		fi
 		if [ "$DRY_RUN" != 1 ]; then
-			{ [ "${MARK_USER:-0}" != 1 ] || echo user; echo installed; } >>"$mark"
+			echo installed >>"$mark"
 		fi
 
 		# start
