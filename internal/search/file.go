@@ -81,7 +81,6 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 	want, ext := squash(text), strings.ToLower(path.Ext(f.Path))
 	type cand struct {
 		library.Copy
-		exact bool
 		free  bool
 		speed int64
 	}
@@ -100,10 +99,10 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 				continue
 			}
 			c := cand{
-				Copy:  library.Copy{User: r.Username, File: library.File{Path: f.Path, Remote: g.Filename, Size: g.Size, Length: g.Length, BitRate: g.BitRate, BitDepth: g.BitDepth, SampleRate: g.SampleRate}},
-				exact: diff == 0, free: r.HasFreeUploadSlot, speed: r.UploadSpeed,
+				Copy: library.Copy{User: r.Username, File: library.File{Path: f.Path, Remote: g.Filename, Size: g.Size, Length: g.Length, BitRate: g.BitRate, BitDepth: g.BitDepth, SampleRate: g.SampleRate}},
+				free: r.HasFreeUploadSlot, speed: r.UploadSpeed,
 			}
-			if old, seen := best[r.Username]; !seen || better(c.exact, c.free, c.speed, old.exact, old.free, old.speed) {
+			if old, seen := best[r.Username]; !seen || better(c.free, c.speed, old.free, old.speed) {
 				best[r.Username] = c
 			}
 		}
@@ -114,8 +113,8 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 	}
 	sort.Slice(list, func(i, j int) bool {
 		a, b := list[i], list[j]
-		if a.exact != b.exact || a.free != b.free || a.speed != b.speed {
-			return better(a.exact, a.free, a.speed, b.exact, b.free, b.speed)
+		if a.free != b.free || a.speed != b.speed {
+			return better(a.free, a.speed, b.free, b.speed)
 		}
 		return a.User < b.User
 	})
@@ -129,10 +128,7 @@ func (s *Searcher) FindFile(ctx context.Context, f library.File) ([]library.Copy
 	return out, nil
 }
 
-func better(exactA, freeA bool, speedA int64, exactB, freeB bool, speedB int64) bool {
-	if exactA != exactB {
-		return exactA
-	}
+func better(freeA bool, speedA int64, freeB bool, speedB int64) bool {
 	if freeA != freeB {
 		return freeA
 	}
