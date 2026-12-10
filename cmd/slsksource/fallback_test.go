@@ -768,3 +768,84 @@ func TestOpenStays502WhenNothingCouldBeSearched(t *testing.T) {
 		t.Fatalf("want 502, got %v", err)
 	}
 }
+
+// hangPlayer never delivers: Attempt returns only when its context ends.
+type hangPlayer struct{ fakePlayer }
+
+func (p *hangPlayer) Attempt(w http.ResponseWriter, r *http.Request, user string, f library.File) (bool, error) {
+	p.mu.Lock()
+	p.attempts = append(p.attempts, user)
+	p.mu.Unlock()
+	<-r.Context().Done()
+	return false, errors.New("nothing arrived: " + user)
+}
+
+func TestPlayEndsBeforeItsDeadlineWhenNothingArrives(t *testing.T) {
+	p := &hangPlayer{}
+	fd := &finder{copies: []library.Copy{copyOf("bob")}, delay: 5 * time.Second}
+	fb := &fallback{player: p, find: fd.find, budget: 300 * time.Millisecond}
+	t0 := time.Now()
+	r := httptest.NewRequest("GET", "/play/id/0", nil)
+	w := httptest.NewRecorder()
+	fb.Play(w, r, "alice", testRelease, orig)
+	if took := time.Since(t0); took > 1500*time.Millisecond {
+		t.Errorf("Play took %v with a 300ms budget", took)
+	}
+	if w.Code != 502 || fd.n() > 1 {
+		t.Errorf("%d find=%d tried=%s", w.Code, fd.n(), p.tried())
+	}
+}
+
+// A substitute of another size answers only from the first byte.
+func TestSubstituteOfAnotherSizeAnswersNoMidFileRange(t *testing.T) {
+	p, fb, now := switchedAfterBytes(t)
+	_ = p
+	*now = now.Add(2 * time.Minute) // past the guard window
+	fb.subs[func() string {
+		for k := range fb.subs {
+			return k
+		}
+		return ""
+	}()].file.Size = 5000
+	w := do(fb, "bytes=9000000-", false)
+	if w.Code != 502 || strings.Contains(w.Body.String(), "bob") {
+		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+}
+
+// An entry held by a request is not dropped by the clean-up; an idle one is.
+func TestEntryCleanupSparesEntriesInUse(t *testing.T) {
+	fb, now := clockFB(&fakePlayer{}, &finder{})
+	e := fb.entry("alice", orig)
+	e.mu.Lock()
+	*now = now.Add(subKeep + time.Hour)
+	_ = fb.entry("zed", orig) // runs the clean-up
+	fb.mu.Lock()
+	_, kept := fb.subs["alice\x00"+orig.Remote]
+	fb.mu.Unlock()
+	if !kept {
+		t.Error("an entry whose lock is held was dropped")
+	}
+	e.mu.Unlock()
+	*now = now.Add(subKeep + time.Hour)
+	_ = fb.entry("zed", orig)
+	fb.mu.Lock()
+	_, kept = fb.subs["alice\x00"+orig.Remote]
+	fb.mu.Unlock()
+	if kept {
+		t.Error("an idle entry was kept")
+	}
+}
+
+// Back at the file itself, users that failed earlier may be tried again.
+func TestBackForgetsEarlierFailures(t *testing.T) {
+	fb, _ := clockFB(&fakePlayer{}, &finder{})
+	e := fb.entry("alice", orig)
+	e.tried["carol"] = true
+	e.none, e.noneT = fb.clock(), subNone
+	e.user, e.file = "bob", copyOf("bob").File
+	fb.back("alice", orig, "bob", copyOf("bob").File)
+	if e.tried["carol"] || !e.tried["bob"] || !e.none.IsZero() {
+		t.Errorf("tried=%v none=%v", e.tried, e.none)
+	}
+}

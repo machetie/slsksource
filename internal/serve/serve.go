@@ -637,25 +637,43 @@ func (s *Server) prune(now time.Time) {
 	}
 }
 
-// Cooling says whether the file is resting after every uploader failed, and why.
-func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
+// coolingState is Cooling without the look at slskd's records.
+func (s *Server) coolingState(user string, f library.File) (reason string, ok bool) {
 	if _, done := s.finished(user, f); done {
 		return "", false
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	p := s.state(user, f)
 	if !s.clock().Before(p.coolUntil) || !s.allDead(p, s.clock()) {
 		// Not cooling, or some source has not failed for this file: it is
 		// asked, whatever the others did.
-		s.mu.Unlock()
 		return "", false
 	}
-	reason = p.coolReason
-	s.mu.Unlock()
+	return p.coolReason, true
+}
+
+// Cooling says whether the file is resting after every uploader failed, and why.
+func (s *Server) Cooling(user string, f library.File) (reason string, ok bool) {
+	reason, ok = s.coolingState(user, f)
+	if !ok {
+		return "", false
+	}
 	if s.revive(context.Background(), user, f) {
 		return "", false
 	}
 	return reason, true
+}
+
+// CoolingQuick is Cooling for a request that must not wait: the look at
+// slskd's records (which can take over a second) runs in the background, and
+// a revival it finds is seen by the next call.
+func (s *Server) CoolingQuick(user string, f library.File) (reason string, ok bool) {
+	reason, ok = s.coolingState(user, f)
+	if ok {
+		go s.revive(context.Background(), user, f)
+	}
+	return reason, ok
 }
 
 // CoolingSoft is whether the cool-down of the file followed a failure that
