@@ -322,9 +322,9 @@ if [ "$UNINSTALL" = 1 ]; then
 		confirm "Remove the SlskSource service and, if this script installed it, slskd (units, program, settings)?" n || { say "Nothing was changed."; exit 0; }
 		if [ -f "$SLSKD_MARK" ] || [ -f "$PREFIX/etc/systemd/system/slskd.service" ]; then
 			if [ -z "$PREFIX" ]; then
-				run systemctl disable --now slskd.service
-				run systemctl disable --now slskd-killswitch.service
-				run nft delete table inet slskd_killswitch
+				run systemctl disable --now slskd.service 2>/dev/null || true
+				run systemctl disable --now slskd-killswitch.service 2>/dev/null || true
+				run nft delete table inet slskd_killswitch 2>/dev/null || true
 			fi
 			run rm -f "$PREFIX/etc/systemd/system/slskd.service" "$PREFIX/etc/systemd/system/slskd-killswitch.service"
 			run rm -rf "$PREFIX/etc/systemd/system/slskd.service.d"
@@ -553,9 +553,9 @@ docker_route() {
 			put "$ROOT/vpn.env" 600 <<EOF
 # Written by scripts/install.sh. gluetun settings for docker-compose.vpn.yml. Keep private.
 VPN_SERVICE_PROVIDER=privado
-OPENVPN_USER=$VPN_USER
-OPENVPN_PASSWORD=$VPN_PASS
-SERVER_COUNTRIES=$VPN_COUNTRIES
+OPENVPN_USER=$(envq "$VPN_USER")
+OPENVPN_PASSWORD=$(envq "$VPN_PASS")
+SERVER_COUNTRIES=$(envq "$VPN_COUNTRIES")
 EOF
 		elif [ ! -f "$ROOT/vpn.env" ]; then
 			if [ "$DRY_RUN" = 1 ]; then
@@ -592,6 +592,13 @@ EOF
 	} | put "$yml" 644
 
 	say ""
+	if [ "$HIDE" = vpn ] && [ "$VPN_PROVIDER" = other ]; then
+		say "== Stopped before starting =="
+		say "Edit $ROOT/vpn.env for your VPN provider (see the link inside it), then start with:  docker compose up -d --build"
+		say "Then check:  docker compose logs gluetun"
+		docker_notes "$public" "$files"
+		return
+	fi
 	say "== Docker route: starting =="
 	run docker compose --project-directory "$ROOT" up -d --build
 	[ "$DRY_RUN" != 1 ] || { docker_notes "$public" "$files"; return; }
@@ -708,6 +715,9 @@ systemd_route() {
 		key=$SLSKD_KEY
 		dl=$DOWNLOADS_DIR
 		inc=$INCOMPLETE_DIR
+		if [ -z "$key" ] && [ -f "$conf_dir/slskd.yml" ] && [ -f "$mark" ]; then
+			key=$(awk '/^        key:/ {print $2; exit}' "$conf_dir/slskd.yml")
+		fi
 		if [ -z "$key" ]; then ask_secret key "slskd API key (typing is hidden):"; fi
 		need key "--slskd-key (slskd's API key)"
 		ask dl "Folder where slskd puts finished downloads:" /var/lib/slskd/downloads
@@ -753,7 +763,7 @@ systemd_route() {
 			else
 				local want=""
 				want=$(curl -fsS -m 15 "https://api.github.com/repos/slskd/slskd/releases/tags/$SLSKD_VERSION" 2>/dev/null |
-					tr ',' '\n' | grep -A3 "\"name\": *\"$asset\"" | grep -o 'sha256:[0-9a-f]*' | head -n 1 | cut -d: -f2 || true)
+					awk -v n="\"$asset\"" '$1 == "\"name\":" && $2 ~ n { f = 1 } f && /"digest"/ { gsub(/.*sha256:|".*/, ""); print; exit }' || true)
 				if [ -n "$want" ] && [ "$want" = "$sum" ]; then
 					say "sha256 $sum matches the digest GitHub publishes for the release."
 				elif [ -n "$want" ]; then
