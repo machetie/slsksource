@@ -41,7 +41,7 @@ Ether in bridge mode (Docker Desktop, or when Plex already uses port 32400 on th
    `ETHER_URL_FOR_PAIRING` is only for the package route. Use Ether's container name and port.
 3. Start with the extra file: `docker compose -f docker-compose.yml -f docker-compose.ether-network.yml up -d --build`. SlskSource is now reachable from Ether as `http://slsksource:7010`.
 4. In Ether, allow the local host `slsksource` (permissions, "On your network"). A name and port such as `slsksource:7010` is also accepted. For the add-by-address route, paste `http://slsksource:7010/manifest.json?token=YOUR-TOKEN`.
-5. If you use Ether's outbound proxy (Settings > Outbound internet), add `slsksource` to its Bypass list: Ether would send the Docker name to the proxy, and the request fails.
+5. If you use Ether's outbound proxy (Settings > Outbound internet), add `slsksource` to "Names that stay on this network" on that page: Ether would send the Docker name to the proxy, and the request fails.
 
 When Ether runs in bridge mode and SlskSource runs with systemd, use the machine's LAN address instead: listen on `0.0.0.0`, set a token, and use `http://192.168.1.20:7010` as the public URL.
 
