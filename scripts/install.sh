@@ -151,7 +151,7 @@ if [ "$DRY_RUN" = 1 ]; then REAL=0 MODE_LABEL=dry-run; elif [ -n "$PREFIX" ]; th
 [ "$(uname -s)" = Linux ] || die "this script is for Linux."
 
 # ---- 0. find the checkout, or fetch it (the curl one-liner) ----
-SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)
+SELF_DIR=$( (cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || true)
 if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/../docker-compose.yml" ] && [ -f "$SELF_DIR/../go.mod" ]; then
 	ROOT=$(cd "$SELF_DIR/.." && pwd)
 else
@@ -165,7 +165,9 @@ else
 		if command -v git >/dev/null 2>&1; then
 			git clone --depth 1 "$REPO_URL" "$DIR" || die "git clone failed."
 		else
-			command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 || die "need git, or curl and tar, to fetch the repository."
+			if ! { command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; }; then
+				die "need git, or curl and tar, to fetch the repository."
+			fi
 			mkdir -p "$DIR"
 			curl -fsSL "$TARBALL_URL" | tar -xz --strip-components=1 -C "$DIR" || die "downloading the repository failed."
 		fi
@@ -375,6 +377,7 @@ if [ "$ETHER_WHERE" = docker ]; then
 		if docker_ok; then
 			NETS=$(docker inspect "$ETHER_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null || true)
 		fi
+		# shellcheck disable=SC2086 # split the space-separated list on purpose
 		set -- $NETS
 		if [ $# -ge 1 ]; then
 			say "Ether's container is on the Docker network: $NETS"
@@ -529,7 +532,9 @@ docker_route() {
 	set_env "$target" SLSKSOURCE_BIND "$bind"
 	set_env "$target" SLSKSOURCE_PUBLIC_URL "$public"
 	set_env "$target" ETHER_URL_FOR_PAIRING "$pairing_url"
-	[ -z "$PAIRING_CODE" ] && [ "$ROUTE" = package ] || set_env "$target" ETHER_PAIRING_CODE "$PAIRING_CODE"
+	if [ -n "$PAIRING_CODE" ] || [ "$ROUTE" != package ]; then
+		set_env "$target" ETHER_PAIRING_CODE "$PAIRING_CODE"
+	fi
 	[ "$ETHER_WHERE" != docker ] || set_env "$target" ETHER_DOCKER_NETWORK "$ETHER_NETWORK"
 	if [ "$HIDE" = socks5 ]; then
 		set_env "$target" SOCKS5_HOST "$SOCKS_HOST"
@@ -738,6 +743,7 @@ systemd_route() {
 			command -v nft >/dev/null 2>&1 || [ "$REAL" = 0 ] || die "the kill switch needs nftables (Debian and Ubuntu: apt install nftables)."
 			# the proxy's IPv4 addresses (the test hook first), then one /24 list
 			if [ -n "${SLSKD_PROXY_PICK_ADDRS:-}" ]; then
+				# shellcheck disable=SC2086 # split the space-separated list on purpose
 				addrs=$(printf '%s\n' $SLSKD_PROXY_PICK_ADDRS)
 			else
 				addrs=$(getent ahostsv4 "$SOCKS_HOST" 2>/dev/null | awk '{print $1}' || true)
