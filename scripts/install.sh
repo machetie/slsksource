@@ -96,8 +96,9 @@ as a flag or environment variable.
 USAGE
 }
 
+# Just enough for the argument parsing and the curl bootstrap below, which run before there is a
+# checkout (and so before scripts/lib.sh exists). lib.sh defines the same two for everything after.
 say() { printf '%s\n' "$*"; }
-warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 ORIG_ARGS=("$@")
@@ -169,41 +170,13 @@ else
 fi
 DIR=$ROOT
 cd "$ROOT"
+# shellcheck source=lib.sh
+. "$ROOT/scripts/lib.sh"
 
 # ---- helpers ----
-interactive() { [ "$NON_INTERACTIVE" != 1 ] && [ -t 0 ]; }
-
-confirm() { # confirm "question" default(y|n)
-	local q=$1 def=${2:-y} ans
-	if [ "$ASSUME_YES" = 1 ]; then return 0; fi
-	if ! interactive; then [ "$def" = y ]; return; fi
-	read -r -p "$q [$([ "$def" = y ] && echo Y/n || echo y/N)] " ans
-	ans=${ans:-$def}
-	case "$ans" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
-}
-
-ask() { # ask VAR "question" default  (a value already in VAR is kept, nothing is asked)
-	local __var=$1 q=$2 def=${3:-} ans
-	if [ -n "${!__var}" ]; then return; fi
-	if ! interactive; then printf -v "$__var" '%s' "$def"; return; fi
-	read -r -p "$q${def:+ [$def]} " ans
-	printf -v "$__var" '%s' "${ans:-$def}"
-}
-
-ask_secret() { # ask_secret VAR "question"  (nothing is shown while typing)
-	local __var=$1 q=$2 ans
-	if [ -n "${!__var}" ]; then return; fi
-	interactive || return 0
-	read -r -s -p "$q " ans
-	echo
-	printf -v "$__var" '%s' "$ans"
-}
-
 need() { # need VAR what  -> die in non-interactive mode when VAR is empty
 	[ -n "${!1}" ] || die "$2 is needed (flag or environment variable; see --help)."
 }
-
-gen() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
 # Hide the value of secret-looking lines in what a dry run prints.
 redact() {
@@ -234,18 +207,8 @@ put() { # put FILE MODE  (content on stdin)  writes the file, mode set before th
 	mv -f "$tmp" "$f"
 }
 
-envq() { # a value safe for a compose .env line (single quotes keep $ literal)
-	case "$1" in
-	*\'* | *$'\n'*) die "a value has a single quote or a line break, which a Docker .env file cannot hold safely. Use another password." ;;
-	esac
-	case "$1" in
-	*[!A-Za-z0-9_./:@%+,=-]*) printf "'%s'" "$1" ;;
-	*) printf '%s' "$1" ;;
-	esac
-}
-
 set_env() { # set_env FILE KEY VALUE: change or add one line; other lines stay
-	local f=$1 k=$2 v=$3 tmp
+	local f=$1 k=$2 v=$3
 	if [ "$DRY_RUN" = 1 ]; then
 		case $k in
 		*PASSWORD* | *KEY* | *TOKEN* | *CODE*) printf '[dry-run] set %s in %s: ***\n' "$k" "$f" ;;
@@ -253,19 +216,7 @@ set_env() { # set_env FILE KEY VALUE: change or add one line; other lines stay
 		esac
 		return
 	fi
-	tmp=$(mktemp "$f.XXXXXX")
-	chmod 600 "$tmp"
-	V=$(envq "$v") K=$k awk 'BEGIN{k=ENVIRON["K"]; v=ENVIRON["V"]; done=0}
-		index($0, k "=") == 1 { print k "=" v; done=1; next }
-		{ print }
-		END { if (!done) print k "=" v }' "$f" >"$tmp"
-	mv -f "$tmp" "$f"
-	chmod 600 "$f"
-}
-
-env_value() { # env_value FILE KEY
-	[ -f "$1" ] || return 0
-	grep -E "^$2=" "$1" | tail -n 1 | cut -d= -f2- | sed -e "s/^'//" -e "s/'\$//" || true
+	env_set "$f" "$k" "$v"
 }
 
 lan_guess() {
@@ -565,9 +516,9 @@ docker_route() {
 			put "$ROOT/vpn.env" 600 <<EOF
 # Written by scripts/install.sh. gluetun settings for docker-compose.vpn.yml. Keep private.
 VPN_SERVICE_PROVIDER=privado
-OPENVPN_USER=$(envq "$VPN_USER")
-OPENVPN_PASSWORD=$(envq "$VPN_PASS")
-SERVER_COUNTRIES=$(envq "$VPN_COUNTRIES")
+OPENVPN_USER=$(env_quote "$VPN_USER")
+OPENVPN_PASSWORD=$(env_quote "$VPN_PASS")
+SERVER_COUNTRIES=$(env_quote "$VPN_COUNTRIES")
 EOF
 		elif [ ! -f "$ROOT/vpn.env" ]; then
 			if [ "$DRY_RUN" = 1 ]; then
@@ -629,7 +580,7 @@ EOF
 	docker compose --project-directory "$ROOT" up -d
 
 	local token i=0
-	token=$(env_value "$target" SLSKSOURCE_TOKEN)
+	token=$(env_get "$target" SLSKSOURCE_TOKEN)
 	say "Waiting for SlskSource (up to $WAIT_SECS s) ..."
 	until curl -fsS -m 3 -o /dev/null "http://127.0.0.1:7010/manifest.json" 2>/dev/null; do
 		i=$((i + 1))
@@ -641,7 +592,7 @@ EOF
 	done
 	local health=""
 	while [ "$i" -lt "$WAIT_SECS" ]; do
-		health=$(printf 'header = "X-Ether-Plugin-Credential: %s"\n' "$token" | curl -K - -sS -m 10 "http://127.0.0.1:7010/ether/health" 2>/dev/null || true)
+		health=$(curl_h "X-Ether-Plugin-Credential: $token" -sS -m 10 "http://127.0.0.1:7010/ether/health" 2>/dev/null || true)
 		case "$health" in *'"ok"'*) break ;; esac
 		i=$((i + 2))
 		sleep 2
@@ -676,7 +627,7 @@ EOF
 
 docker_notes() {
 	local public=$1 token
-	token=$(env_value "$ROOT/.env" SLSKSOURCE_TOKEN)
+	token=$(env_get "$ROOT/.env" SLSKSOURCE_TOKEN)
 	say ""
 	say "== Next steps in Ether =="
 	local n=1
@@ -898,7 +849,7 @@ systemd_route() {
 			say "Waiting for slskd to log in to Soulseek (up to 60 s) ..."
 			local i=0 st=""
 			while [ "$i" -lt 60 ]; do
-				st=$(printf 'header = "X-API-Key: %s"\n' "$key" | curl -K - -sS -m 4 http://127.0.0.1:5030/api/v0/server 2>/dev/null || true)
+				st=$(curl_h "X-API-Key: $key" -sS -m 4 http://127.0.0.1:5030/api/v0/server 2>/dev/null || true)
 				case "$st" in *'"isLoggedIn":true'* | *'"isLoggedIn": true'*) break ;; esac
 				i=$((i + 2))
 				sleep 2

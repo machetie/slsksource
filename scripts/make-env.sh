@@ -9,6 +9,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 example="$root/.env.example"
 target="$root/.env"
+# shellcheck source=lib.sh
+. "$root/scripts/lib.sh"
 
 if [ ! -f "$example" ] || [ ! -r "$example" ]; then
   echo "make-env: $example not found or not readable" >&2
@@ -18,9 +20,6 @@ if [ -e "$target" ]; then
   echo "make-env: $target already exists; nothing changed."
   exit 0
 fi
-
-# 48 hex characters (24 random bytes): letters and digits only, safe in sed and in .env.
-gen() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
 key="$(gen)"
 web="$(gen)"
