@@ -1,0 +1,13 @@
+# Loads the slskd kill switch before slskd starts. See deploy/slskd-killswitch.nft.example.
+[Unit]
+Description=Firewall rule: slskd reaches the internet only through its SOCKS5 proxy
+Before=slskd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/slskd/killswitch.nft
+ExecStop=/usr/sbin/nft delete table inet slskd_killswitch
+
+[Install]
+WantedBy=multi-user.target

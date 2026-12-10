@@ -40,6 +40,10 @@ services:
       SLSKSOURCE_SLSKD_API_KEY: "${SLSKD_API_KEY}"
       SLSKSOURCE_DOWNLOADS_DIR: /downloads
       SLSKSOURCE_INCOMPLETE_DIR: /incomplete
+      # Package route only: Ether's address as seen from this container, and the one-use code from
+      # Ether > Plugins > SlskSource > Pair. Leave empty for the "add by address" route.
+      SLSKSOURCE_ETHER_URL: "${ETHER_URL_FOR_PAIRING:-}"
+      ETHER_PAIRING_CODE: "${ETHER_PAIRING_CODE:-}"
     ports:
       - "${SLSKSOURCE_BIND:-127.0.0.1}:7010:7010"
     volumes:

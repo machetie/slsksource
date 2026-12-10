@@ -1,0 +1,35 @@
+# Kill switch for slskd behind a SOCKS5 proxy (script route only; Docker users: use the gluetun route instead).
+# slskd may reach the proxy, your DNS server and this machine, and nothing else. If the proxy is down or the
+# proxy setting is switched off by mistake, slskd simply cannot connect: it never falls back to your own address.
+#
+# Fill in:
+#   SLSKD_UID   the slskd user's number:            id -u slskd
+#   DNS_IP      the DNS server this machine uses:   grep nameserver /etc/resolv.conf
+#   PROXY_NETS  the proxy's addresses:              getent ahostsv4 YOUR-PROXY-HOST
+#               Use /24 networks around them: proxy names often point at several servers that change.
+#   PROXY_PORT  the proxy's port (often 1080)
+# Copy to /etc/slskd/killswitch.nft, then: sudo nft -f /etc/slskd/killswitch.nft
+#
+# Only packets owned by the slskd user are filtered. Packets with no owning socket (kernel resets and
+# closing ACKs of every other program) must pass, which is why the rule jumps on "skuid" instead of
+# accepting "skuid != SLSKD_UID".
+table inet slskd_killswitch
+delete table inet slskd_killswitch
+table inet slskd_killswitch {
+  set proxy4 {
+    type ipv4_addr
+    flags interval
+    elements = { 203.0.113.0/24 } # PROXY_NETS, comma separated
+  }
+  chain slskd {
+    oifname "lo" accept
+    ip daddr 192.168.1.1 udp dport 53 accept # DNS_IP
+    ip daddr 192.168.1.1 tcp dport 53 accept # DNS_IP
+    ip daddr @proxy4 tcp dport 1080 accept   # PROXY_PORT
+    counter drop
+  }
+  chain output {
+    type filter hook output priority 0; policy accept;
+    meta skuid 988 jump slskd # SLSKD_UID
+  }
+}
