@@ -311,7 +311,13 @@ func (c *Client) Download(ctx context.Context, user, filename string, size int64
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil && ok && !tr.Done() {
+		if err != nil {
+			// The record could not be read: whether the file is queued is
+			// unknown, which is not a refusal by the uploader. Network
+			// failures already wrap ErrUnreachable, so Start blames no one.
+			return fmt.Errorf("slskd could not say whether the download from %s is queued: %w", user, err)
+		}
+		if ok && !tr.Done() {
 			return nil
 		}
 	}
