@@ -612,11 +612,6 @@ EOF
 		return
 	fi
 	say "== Docker route: starting =="
-	if [ "$ROUTE" = package ] && [ -n "$PAIRING_CODE" ] && [ -f "$ROOT/data/slsksource/credential" ]; then
-		# A new code means a new pairing: a saved credential from an earlier one would win over it.
-		say "Removing the old saved pairing (data/slsksource/credential): the new code replaces it."
-		run rm -f "$ROOT/data/slsksource/credential" || warn "could not delete data/slsksource/credential (owned by root?): delete it with sudo, then run: docker compose up -d"
-	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		run docker compose --project-directory "$ROOT" up -d --build
 		docker_notes "$public" "$files"
@@ -671,7 +666,6 @@ EOF
 		case "$result" in
 		paired)
 			say "Paired with Ether at $pairing_url."
-			set_env "$target" ETHER_PAIRING_CODE "" # the code is spent
 			;;
 		refused) warn "Ether refused the pairing code. Codes work once and expire: press Pair in Ether again, put the new code in .env (ETHER_PAIRING_CODE) and run: docker compose up -d" ;;
 		*) warn "no pairing answer from Ether at $pairing_url within 30 s. Check the address, then: docker compose logs slsksource" ;;

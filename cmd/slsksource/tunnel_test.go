@@ -158,6 +158,83 @@ func TestConnectEtherBadAndMissingCodeLogOneLineAndReturn(t *testing.T) {
 	}
 }
 
+func runConnect(t *testing.T, srv *httptest.Server, dir string, connected *atomic.Int32, want int32) {
+	t.Helper()
+	p := sdk.New(sdk.Definition{Manifest: sdk.Manifest{ID: "community.slsksource"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { connectEther(ctx, p, srv.URL, dir, 50*time.Millisecond); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for connected.Load() < want && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	if connected.Load() < want {
+		t.Fatalf("connected %d times, want %d", connected.Load(), want)
+	}
+}
+
+func TestPairingCodeNewCodeRepairsSpentCodeKeepsCredential(t *testing.T) {
+	var connected atomic.Int32
+	srv := fakeEther(t, "GOOD", &connected)
+	dir := t.TempDir()
+	cred := filepath.Join(dir, "credential")
+
+	// First pairing writes the credential and the code's hash (mode 0600).
+	t.Setenv("ETHER_PAIRING_CODE", "GOOD")
+	runConnect(t, srv, dir, &connected, 1)
+	hashFile := filepath.Join(dir, "pairing-code.sha256")
+	if info, err := os.Stat(hashFile); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("hash file: %v %v", info, err)
+	}
+
+	// The same spent code still in the environment must not wipe a working credential.
+	before, _ := os.ReadFile(cred)
+	if got := forgetCredentialForNewCode(dir); got != pairingCodeHash("GOOD") {
+		t.Errorf("hash %q", got)
+	}
+	if after, _ := os.ReadFile(cred); string(after) != string(before) || len(after) == 0 {
+		t.Errorf("a spent code removed or changed the credential")
+	}
+
+	// A different code drops the saved credential so the SDK pairs again.
+	t.Setenv("ETHER_PAIRING_CODE", "OTHER")
+	forgetCredentialForNewCode(dir)
+	if _, err := os.Stat(cred); !os.IsNotExist(err) {
+		t.Errorf("credential still there after a new code: %v", err)
+	}
+
+	// No code at all: nothing is touched.
+	if err := os.WriteFile(cred, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ETHER_PAIRING_CODE", "")
+	if got := forgetCredentialForNewCode(dir); got != "" {
+		t.Errorf("hash %q for no code", got)
+	}
+	if _, err := os.Stat(cred); err != nil {
+		t.Errorf("credential removed without a code: %v", err)
+	}
+}
+
+func TestConnectEtherNewCodeOverStaleCredentialPairsAgain(t *testing.T) {
+	var connected atomic.Int32
+	srv := fakeEther(t, "GOOD", &connected)
+	dir := t.TempDir()
+	// A credential from some other Ether and no hash file: the new code must win.
+	stale, _ := json.Marshal(map[string]string{"credential": "stale", "url": "http://elsewhere.invalid"})
+	if err := os.WriteFile(filepath.Join(dir, "credential"), stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ETHER_PAIRING_CODE", "GOOD")
+	runConnect(t, srv, dir, &connected, 1)
+	if b, _ := os.ReadFile(filepath.Join(dir, "credential")); !strings.Contains(string(b), "cred-1") {
+		t.Errorf("credential not replaced: %s", b)
+	}
+}
+
 type lockedWriter struct {
 	mu sync.Mutex
 	b  *bytes.Buffer
