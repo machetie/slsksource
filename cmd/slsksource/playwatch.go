@@ -2,9 +2,7 @@ package main
 
 import (
 	"fmt"
-	"net"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 )
@@ -68,14 +66,6 @@ func playHostOf(base string) string {
 	return u.Hostname()
 }
 
-func isLoopbackHost(h string) bool {
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
-
 // playBaseNote is the start-up and Health sentence naming the play address and
 // the host to allow in Ether. Without a fixed address it says links follow the
 // request's Host.
@@ -91,19 +81,14 @@ func playBaseNote(listen, public string, tls bool, handedBase string) string {
 }
 
 // playProblems are the reasons Health needs attention about play links.
-func playProblems(listen, public string, tls bool, etherURL string, w *playWatch) []string {
+//
+// There is no check that compares Ether's address with the play host: a Docker
+// SlskSource paired with an Ether running on the same machine is paired over the
+// LAN address while play links rightly use 127.0.0.1, so such a rule would fire on
+// a standard install. Unopened links catch the real failure instead.
+func playProblems(w *playWatch) []string {
 	var out []string
 	handedBase, unopened := w.state()
-	base, err := playBaseFor(listen, public, "", tls)
-	if err != nil {
-		base = handedBase
-	}
-	if base != "" && etherURL != "" {
-		eu, perr := url.Parse(etherURL)
-		if perr == nil && eu.Hostname() != "" && !isLoopbackHost(eu.Hostname()) && isLoopbackHost(playHostOf(base)) {
-			out = append(out, fmt.Sprintf("Ether at %s cannot reach %s here: set SLSKSOURCE_PUBLIC_URL to an address Ether can reach", shownBase(etherURL), playHostOf(base)))
-		}
-	}
 	if unopened {
 		host := playHostOf(handedBase)
 		out = append(out, fmt.Sprintf("Ether was given play links to %s but opened none: allow local host %s under Plugins > SlskSource > Permissions (Ether lists blocked hosts there), and check Ether can reach that address", shownBase(handedBase), host))

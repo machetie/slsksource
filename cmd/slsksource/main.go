@@ -278,7 +278,7 @@ func main() {
 			Health: func(c *sdk.Context) (sdk.HealthResponse, error) {
 				ok, _, details := check(c)
 				handed, _ := watch.state()
-				problems := playProblems(proc.Listen, proc.PublicURL, useTLS, proc.EtherURL, watch)
+				problems := playProblems(watch)
 				details = append(details, problems...)
 				details = append(details, playBaseNote(proc.Listen, proc.PublicURL, useTLS, handed))
 				if ok && len(problems) == 0 {

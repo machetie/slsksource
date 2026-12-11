@@ -10,7 +10,6 @@ Everything in between is grouped by day.
   Permissions), or that links follow the Host of Ether's request when no `SLSKSOURCE_PUBLIC_URL` is set.
 - Health reports "attention" when Ether was handed play links more than 60 s ago and has opened none (usually the play host is
   not allowed in Ether's permissions, or Ether cannot reach it). It clears on the next `/play/` request.
-- Health reports "attention" when paired with a non-loopback Ether while the play address is loopback.
 - README troubleshooting: plays that never reach `/play/`, and SlskSource inside gluetun's network (`http://gluetun:7010`).
 
 ## 0.3.2 (2026-12-11)

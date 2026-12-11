@@ -71,40 +71,24 @@ func TestPlayProblemsUnopenedMessage(t *testing.T) {
 	w, now := clockedWatch()
 	w.handed("http://gluetun:7010")
 	*now = now.Add(2 * time.Minute)
-	got := strings.Join(playProblems("0.0.0.0:7010", "http://gluetun:7010", false, "", w), "; ")
+	got := strings.Join(playProblems(w), "; ")
 	for _, want := range []string{"http://gluetun:7010", "opened none", "allow local host gluetun", "Permissions"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("problem %q lacks %q", got, want)
 		}
 	}
 	w.opened()
-	if p := playProblems("0.0.0.0:7010", "http://gluetun:7010", false, "", w); len(p) != 0 {
+	if p := playProblems(w); len(p) != 0 {
 		t.Errorf("after /play/ got %v, want none", p)
 	}
 }
 
-func TestPlayProblemsLoopbackMismatch(t *testing.T) {
-	w := newPlayWatch()
-	cases := []struct {
-		listen, public, ether string
-		want                  bool
-	}{
-		{"127.0.0.1:7010", "", "https://10.0.0.5:8443", true},
-		{"0.0.0.0:7010", "http://localhost:7010", "https://ether.lan", true},
-		{"[::1]:7010", "", "https://ether.lan", true},
-		{"127.0.0.1:7010", "", "http://127.0.0.1:8080", false},
-		{"127.0.0.1:7010", "", "", false},
-		{"0.0.0.0:7010", "http://192.168.1.20:7010", "https://10.0.0.5", false},
-	}
-	for _, c := range cases {
-		p := playProblems(c.listen, c.public, false, c.ether, w)
-		got := len(p) > 0
-		if got != c.want {
-			t.Errorf("%+v: problems %v, want mismatch=%v", c, p, c.want)
-		}
-		if got && !strings.Contains(p[0], "SLSKSOURCE_PUBLIC_URL") {
-			t.Errorf("message lacks the fix: %q", p[0])
-		}
+// A fresh watch has no problems whatever the layout: in particular a Docker
+// SlskSource paired with Ether on the same machine over its LAN address, with play
+// links on 127.0.0.1 (the installer's layout), must not need attention.
+func TestPlayProblemsNoneWhenNothingUnopened(t *testing.T) {
+	if p := playProblems(newPlayWatch()); len(p) != 0 {
+		t.Fatalf("fresh watch: problems %v, want none", p)
 	}
 }
 
