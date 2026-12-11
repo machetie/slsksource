@@ -49,6 +49,8 @@ At the end it prints the exact "next steps in Ether". Useful flags: `--dry-run` 
 
 ## Connect to Ether
 
+The SlskSource service (Ether calls it the plugin's "sidecar") must run in both routes below; it does the searching and serves the play links. Connecting the sidecar, the pairing step, is needed only in the package route. When you add the plugin by address, Ether calls the service directly and never asks to connect a sidecar.
+
 ### Package and pairing (recommended)
 
 1. Download `community.slsksource-<version>.etherpkg` from the latest release: <https://github.com/machetie/slsksource/releases/latest>.
@@ -87,7 +89,7 @@ Allowing the local host in permissions is not needed to add the plugin (Ether 0.
 
 | What you see | Likely cause | What to do |
 | --- | --- | --- |
-| Ether says "It runs as its own program, and that program is not connected" | The service is not running, or it has not been paired | Check `systemctl status slsksource` and `journalctl -u slsksource -n 30`. If it says "waiting for a pairing code", press Pair in Ether and give the service the new code. |
+| Ether says "It runs as its own program, and that program is not connected", or that it is waiting for the sidecar | The service is not running, or it has not been paired (package route only) | Check `systemctl status slsksource` and `journalctl -u slsksource -n 30`. If it says "waiting for a pairing code", press Pair in Ether and give the service the new code. |
 | The script or the log says Ether refused the pairing code | Codes work once and expire | Press Pair in Ether again and use the new code. |
 | Ether says "Something went wrong" when you add the address | "Allow local network address" is off in the Add plugin dialog | Turn it on and add the plugin again. |
 | After `--uninstall` Ether shows the plugin as an error (`remote: plugin request failed`) | The service is gone, the plugin is still listed | Remove the plugin in Ether. |
