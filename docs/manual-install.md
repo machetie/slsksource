@@ -10,9 +10,10 @@ The easy way is `scripts/install.sh` (see the [README](../README.md)). This page
 2. Make the user and folders:
 
    ```sh
-   sudo useradd --system --no-create-home --shell /usr/sbin/nologin slskd
+   sudo useradd --system --home-dir /var/lib/slskd --no-create-home --shell /usr/sbin/nologin slskd
    sudo install -d -o slskd -g slskd -m 750 /var/lib/slskd/data /var/lib/slskd/downloads /var/lib/slskd/incomplete
    sudo install -d -o root -g slskd -m 750 /etc/slskd
+   sudo chown slskd:slskd /var/lib/slskd
    ```
 
 3. Copy [deploy/slskd.yml.example](../deploy/slskd.yml.example) to `/etc/slskd/slskd.yml`. Fill in the `CHANGE-ME` values: your Soulseek name and password, and an API key (`head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'`). Then:
@@ -31,7 +32,7 @@ Keep the API key. SlskSource needs it. What each value in the example file does:
 Use this when slskd already runs, or after the section above.
 
 1. Have slskd installed and logged in to Soulseek, with an API key. In slskd's configuration the key sits under `web.authentication.api_keys` in `slskd.yml` (or use the `SLSKD_API_KEY` setting).
-2. Get this repository onto the machine (`git clone`, or unpack the download). Put the `slsksource` program file next to it, or have Go installed (the version named in `go.mod`) so the script can build one.
+2. Get this repository onto the machine (`git clone`, or unpack the download). Put the `slsksource` program file next to it (download `slsksource-<version>-linux-<arch>` and `sha256sums` from the release page <https://github.com/machetie/slsksource/releases/latest>, check it with `sha256sum -c --ignore-missing sha256sums`, and pass it with `--binary PATH`), or have Go installed (the version named in `go.mod`, newer than Debian's packaged Go) so the script can build one. You need `git` for the clone, and root (the commands say `sudo`; on a minimal Debian run them as root or `apt install sudo`).
 3. Run the script as root:
 
    ```sh
@@ -80,7 +81,7 @@ slskd's file retention has no environment variable. To delete old downloads, put
 
 Use this only if you do not want to use the script or Docker.
 
-1. Build the program: `go build -o slsksource ./cmd/slsksource`.
+1. Get the program: download `slsksource-<version>-linux-<arch>` and `sha256sums` from the release page <https://github.com/machetie/slsksource/releases/latest>, verify, and use it as `slsksource` below. Or build it (needs the Go version in `go.mod`, newer than Debian's): `go build -o slsksource ./cmd/slsksource`.
 2. Create a user and the folders, and install the program:
 
    ```sh

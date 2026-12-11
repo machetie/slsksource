@@ -1,9 +1,9 @@
 {
   "fields": [
-    { "key": "slskdUrl", "kind": "url", "label": "$t:slskdUrl", "hint": "$t:slskdUrlHint", "required": true, "default": "http://127.0.0.1:5030" },
-    { "key": "slskdApiKey", "kind": "secret", "label": "$t:slskdApiKey", "hint": "$t:slskdApiKeyHint", "required": true },
-    { "key": "downloadsDir", "kind": "text", "label": "$t:downloadsDir", "hint": "$t:downloadsDirHint", "required": true, "default": "/var/lib/slskd/downloads" },
-    { "key": "incompleteDir", "kind": "text", "label": "$t:incompleteDir", "required": true, "default": "/var/lib/slskd/incomplete" },
+    { "key": "slskdUrl", "kind": "url", "label": "$t:slskdUrl", "hint": "$t:slskdUrlHint" },
+    { "key": "slskdApiKey", "kind": "secret", "label": "$t:slskdApiKey", "hint": "$t:slskdApiKeyHint" },
+    { "key": "downloadsDir", "kind": "text", "label": "$t:downloadsDir", "hint": "$t:downloadsDirHint" },
+    { "key": "incompleteDir", "kind": "text", "label": "$t:incompleteDir", "hint": "$t:incompleteDirHint" },
     { "key": "losslessOnly", "kind": "bool", "label": "$t:losslessOnly", "default": false },
     { "key": "maxResults", "kind": "number", "label": "$t:maxResults", "default": 30, "min": 5, "max": 100 }
   ]

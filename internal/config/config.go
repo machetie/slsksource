@@ -64,6 +64,13 @@ func WarnRemovedEnv() {
 	}
 }
 
+// Where a setting's value came from (Settings.Sources).
+const (
+	FromPage    = "page"    // typed on the plugin page in Ether
+	FromInstall = "install" // SLSKSOURCE_* environment, set up by the installer
+	FromDefault = "default" // built-in default
+)
+
 // Settings are the owner-editable settings (keys match settings.schema.json).
 type Settings struct {
 	SlskdURL      string
@@ -72,25 +79,74 @@ type Settings struct {
 	IncompleteDir string
 	LosslessOnly  bool
 	MaxResults    int
+	// Sources says where each of the four install-specific values came from
+	// (FromPage, FromInstall or FromDefault), keyed like the schema: slskdUrl,
+	// slskdApiKey, downloadsDir, incompleteDir.
+	Sources map[string]string
+	// Healed names saved values that were ignored because they equal an old
+	// page default while the install sets something else (see FromMap).
+	Healed []string
 }
 
-func defaults() Settings {
-	return Settings{SlskdURL: "http://127.0.0.1:5030", DownloadsDir: "/var/lib/slskd/downloads", IncompleteDir: "/var/lib/slskd/incomplete", MaxResults: 30}
+// field is one install-specific setting: its page key, environment variable
+// and built-in default.
+type field struct{ key, env, def string }
+
+var fields = []field{
+	{"slskdUrl", "SLSKSOURCE_SLSKD_URL", "http://127.0.0.1:5030"},
+	{"slskdApiKey", "SLSKSOURCE_SLSKD_API_KEY", ""},
+	{"downloadsDir", "SLSKSOURCE_DOWNLOADS_DIR", "/var/lib/slskd/downloads"},
+	{"incompleteDir", "SLSKSOURCE_INCOMPLETE_DIR", "/var/lib/slskd/incomplete"},
+}
+
+// oldPageDefault holds what older versions of the plugin page pre-filled. A
+// saved value equal to one of these may be that pre-fill rather than a choice.
+var oldPageDefault = map[string]string{
+	"slskdUrl":      "http://127.0.0.1:5030",
+	"downloadsDir":  "/var/lib/slskd/downloads",
+	"incompleteDir": "/var/lib/slskd/incomplete",
+}
+
+// InstallValue is the value this install was set up with for a page key (from
+// its SLSKSOURCE_* variable), or "" when unset. Never log the API key's value.
+func InstallValue(key string) string {
+	for _, f := range fields {
+		if f.key == key {
+			return env(f.env, "")
+		}
+	}
+	return ""
 }
 
 // FromMap converts the decoded settings map and validates it. Errors are
-// keyed by JSON pointer, as Ether shows them beside the field.
+// keyed by JSON pointer, as Ether shows them beside the field. For the slskd
+// address, API key and both folders an empty value means "what this install
+// was set up with": the SLSKSOURCE_* variable, then the built-in default.
+// A saved folder or address equal to an old page default counts as empty when
+// the install sets something different (older pages saved those defaults and
+// so overrode the Docker settings for good).
 func FromMap(m map[string]any) (Settings, map[string]string) {
-	s := defaults()
-	str := func(k string, dst *string) {
-		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
-			*dst = strings.TrimSpace(v)
+	s := Settings{MaxResults: 30, Sources: map[string]string{}}
+	vals := map[string]string{}
+	for _, f := range fields {
+		v, _ := m[f.key].(string)
+		v = strings.TrimSpace(v)
+		inst := env(f.env, "")
+		if v != "" && v == oldPageDefault[f.key] && inst != "" && strings.TrimRight(inst, "/") != strings.TrimRight(v, "/") {
+			s.Healed = append(s.Healed, f.key)
+			v = ""
+		}
+		switch {
+		case v != "":
+			vals[f.key], s.Sources[f.key] = v, FromPage
+		case inst != "":
+			vals[f.key], s.Sources[f.key] = inst, FromInstall
+		default:
+			vals[f.key], s.Sources[f.key] = f.def, FromDefault
 		}
 	}
-	str("slskdUrl", &s.SlskdURL)
-	str("slskdApiKey", &s.SlskdAPIKey)
-	str("downloadsDir", &s.DownloadsDir)
-	str("incompleteDir", &s.IncompleteDir)
+	s.SlskdURL, s.SlskdAPIKey = vals["slskdUrl"], vals["slskdApiKey"]
+	s.DownloadsDir, s.IncompleteDir = vals["downloadsDir"], vals["incompleteDir"]
 	switch v := m["losslessOnly"].(type) {
 	case bool:
 		s.LosslessOnly = v
@@ -115,7 +171,7 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 	s.SlskdURL = strings.TrimRight(s.SlskdURL, "/")
 	errs := map[string]string{}
 	if s.SlskdAPIKey == "" {
-		errs["/slskdApiKey"] = "Enter an API key from slskd's configuration."
+		errs["/slskdApiKey"] = "Enter an API key from slskd's configuration (Docker: SLSKD_API_KEY in .env), or set SLSKSOURCE_SLSKD_API_KEY."
 	}
 	if u, err := url.Parse(s.SlskdURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		errs["/slskdUrl"] = "Enter the address with http:// or https://, such as http://127.0.0.1:5030 (SLSKSOURCE_SLSKD_URL when set by environment)."
@@ -133,19 +189,50 @@ func FromMap(m map[string]any) (Settings, map[string]string) {
 	return s, errs
 }
 
+// LogHealed logs one line when FromMap ignored old page defaults.
+func LogHealed(s Settings) {
+	if len(s.Healed) == 0 {
+		return
+	}
+	log.Printf("slsksource: saved %s equal the old plugin-page default and this install sets other values; using the install's values (clear those fields on the plugin page)", strings.Join(s.Healed, ", "))
+}
+
+// Hint explains, for one page key whose value just failed (a folder that
+// cannot be read, a key slskd refused), where the value came from and what to
+// do. Empty when there is nothing to add.
+func Hint(s Settings, key string) string {
+	switch s.Sources[key] {
+	case FromPage:
+		inst := InstallValue(key)
+		switch {
+		case inst == "":
+			return "from the plugin page"
+		case key == "slskdApiKey":
+			return "from the plugin page; this install has its own key: clear the field on the plugin page to use it"
+		}
+		return "from the plugin page; this install uses " + inst + ": clear the field on the plugin page"
+	case FromInstall:
+		return "from this install's settings (SLSKSOURCE_*)"
+	}
+	return ""
+}
+
 // FromEnv is the fallback when Ether cannot deliver settings (no TLS).
 func FromEnv() (Settings, bool) {
 	m := map[string]any{}
-	for k, e := range map[string]string{
-		"slskdUrl": "SLSKSOURCE_SLSKD_URL", "slskdApiKey": "SLSKSOURCE_SLSKD_API_KEY",
-		"downloadsDir": "SLSKSOURCE_DOWNLOADS_DIR", "incompleteDir": "SLSKSOURCE_INCOMPLETE_DIR",
-		"losslessOnly": "SLSKSOURCE_LOSSLESS_ONLY", "maxResults": "SLSKSOURCE_MAX_RESULTS",
-	} {
-		if v := env(e, ""); v != "" {
-			m[k] = v
+	found := false
+	for _, f := range fields {
+		if env(f.env, "") != "" {
+			found = true
 		}
 	}
-	if len(m) == 0 {
+	for k, e := range map[string]string{"losslessOnly": "SLSKSOURCE_LOSSLESS_ONLY", "maxResults": "SLSKSOURCE_MAX_RESULTS"} {
+		if v := env(e, ""); v != "" {
+			m[k] = v
+			found = true
+		}
+	}
+	if !found {
 		return Settings{}, false
 	}
 	s, errs := FromMap(m)
@@ -167,6 +254,7 @@ func NewStore(stateDir string) *Store {
 		if json.Unmarshal(b, &m) == nil {
 			if s, errs := FromMap(m); len(errs) == 0 {
 				st.cur, st.have = s, true
+				LogHealed(s)
 			}
 		}
 	}

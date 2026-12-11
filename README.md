@@ -34,7 +34,7 @@ Or without a checkout (the script fetches the repository into `~/slsksource`; `-
 bash <(curl -fsSL https://raw.githubusercontent.com/machetie/slsksource/main/scripts/install.sh)
 ```
 
-Prerequisites: `curl`; for the systemd route also `unzip` and (SOCKS5 kill switch) `nftables`: `sudo apt install curl unzip nftables`. SlskSource itself needs a ready `slsksource` program file or Go (the version in `go.mod`) to build it.
+Prerequisites: `git` and `curl`; for the systemd route also `unzip` and (SOCKS5 kill switch) `nftables`: `sudo apt install git curl unzip nftables`. A minimal Debian has no `sudo`: run the commands as root, or `apt install sudo` first. SlskSource itself needs a ready `slsksource` program file or Go (the version in `go.mod`, newer than the Go in Debian's packages). The easy way is the ready program file on the release page, <https://github.com/machetie/slsksource/releases/latest>: download `slsksource-<version>-linux-<arch>` (amd64 or arm64) and the `sha256sums` file, check it with `sha256sum -c --ignore-missing sha256sums`, then pass it with `--binary PATH`. The Docker route builds inside Docker and needs none of this.
 
 It asks, in this order:
 
@@ -98,6 +98,9 @@ Allowing the local host in permissions is not needed to add the plugin (Ether 0.
 | Health says "slskd is not logged in to Soulseek" | Wrong Soulseek name or password, or Soulseek is down | Fix the login in slskd's web page and wait a minute. |
 | The same, and slskd runs behind a VPN or proxy | The VPN is down, or the proxy address, port or login is wrong, or the proxy cannot reach Soulseek | Look at `journalctl -u slskd -n 50` (Docker: `docker compose logs slskd gluetun`). Check the proxy values. For a proxy name with several addresses, run `sudo slskd-proxy-pick PROXY-HOST PORT --repick`. Test the proxy from another tool first. |
 | slskd cannot connect at all after you set up the kill switch | The kill switch lists the wrong DNS server, proxy networks or port, or the wrong uid | Run `sudo nft list table inet slskd_killswitch` and compare with `grep nameserver /etc/resolv.conf`, `getent ahostsv4 YOUR-PROXY-HOST` and `id -u slskd`. To test without it, `sudo systemctl stop slskd-killswitch` (slskd is then not protected until you start it again). |
+| Health says "slskd answered 401" and/or both folders "cannot be read", with paths like `/var/lib/slskd/...` on a Docker install | A value typed or saved on the plugin page overrides this install (older versions pre-filled the page with defaults that are wrong in Docker). Health now says which values come from the plugin page | Open SlskSource's settings in Ether and clear the address, API key and both folder fields, then save. Empty means "use this install's values". Or delete `settings.json` in the state folder (`data/slsksource`) and restart. |
+| The log shows slskd timing out, or the installer says slskd did not log in, behind a proxy or VPN | This machine's outbound firewall blocks the proxy: Privado SOCKS needs TCP 1080, OpenVPN needs UDP/TCP 1194 | Allow that port from this machine to the provider, then restart slskd (Docker: `docker compose restart`). |
+| Searches work, but plays fail with "the file did not arrive" on a new Soulseek account | Peers cannot connect in (proxy) and a new account shares nothing, so many peers refuse. Sharing something is a likely fix | Share a folder in slskd (the installer's "share downloads" answer) and forward the Soulseek port if your VPN offers one. Expect mostly failures for the first days. |
 | Health says a folder "cannot be read" | Wrong folder path, or the service user cannot open it | Use the full path of slskd's downloads and incomplete folders. Give the service user the group that owns them, then run the script again. |
 | Ether says the plugin is blocked or the play link fails | The grant for the local host is missing, or the address is wrong | Allow the local host from [the layout table](docs/reference.md#pick-your-layout) in the plugin's permissions. When Ether runs on another machine or in Docker, set `SLSKSOURCE_PUBLIC_URL`. |
 | Ether in Docker (bridge mode) cannot reach SlskSource at `127.0.0.1` | In bridge mode `127.0.0.1` is Ether's own container | Put SlskSource on Ether's network (`docker-compose.ether-network.yml`, [details](docs/reference.md#ether-in-docker-details)) or use the machine's LAN address. |
@@ -116,7 +119,7 @@ On Soulseek, every peer you search or download from sees your IP address. A VPN 
 gluetun is a VPN client in a container. slskd runs inside its network, and its firewall blocks all slskd traffic while the VPN is down.
 
 1. Copy `vpn.env.example` to `vpn.env` and fill in your provider's settings ([vpn.env.example](vpn.env.example) has an OpenVPN and a WireGuard example and links to gluetun's provider list). `chmod 600 vpn.env`.
-2. The host needs `/dev/net/tun`.
+2. The host needs `/dev/net/tun`. On Proxmox, in an unprivileged container, add these two lines to `/etc/pve/lxc/<id>.conf` on the Proxmox host (container features `nesting=1,keyctl=1`) and restart the container: `lxc.cgroup2.devices.allow: c 10:200 rwm` and `lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file`.
 3. Start: `docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d --build`. SlskSource talks to slskd at `http://gluetun:5030`; the slskd web page stays on `127.0.0.1:5030`. If your provider forwards a port, see `FIREWALL_VPN_INPUT_PORTS` at the end of `vpn.env.example`.
 4. Check: `docker compose exec gluetun wget -qO- https://ifconfig.me` should print the provider's address, not yours.
 
@@ -167,7 +170,7 @@ Use SlskSource only for music you have the right to have. What you download is y
 
 ## Update
 
-Get the new version of this repository, then run `sudo ./scripts/setup.sh --binary PATH` again (without `--binary` if it builds). Your token and settings stay; the service restarts, which only interrupts plays in progress. In Ether, press "Check for update" on the plugin if the version changed. Docker: `git pull`, then `docker compose up -d --build`; `docker compose pull` updates slskd. To go back, run the script again with `--binary` pointing at the old program file. slskd is pinned to 0.26.2 (a released version, not `latest`): raise it on purpose.
+Get the new version of this repository, then run `sudo ./scripts/setup.sh --binary PATH` again (without `--binary` if it builds). Your token and settings stay; the service restarts, which only interrupts plays in progress. In Ether, press "Check for update" on the plugin if the version changed. Docker: `git pull`, then `docker compose up -d --build` (with gluetun or a SOCKS5 proxy, give the same `-f` files you started with, for example `docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d --build`; if the installer saved `COMPOSE_FILE` in `.env`, plain `docker compose up -d --build` is enough); `docker compose pull` updates slskd. Afterwards press "Check for update" on the SlskSource plugin in Ether so it shows the new version. To go back, run the script again with `--binary` pointing at the old program file. slskd is pinned to 0.26.2 (a released version, not `latest`): raise it on purpose.
 
 ## Uninstall
 

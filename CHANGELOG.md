@@ -4,6 +4,23 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## 0.3.2 (2026-12-11)
+
+- Fix for Docker installs showing "slskd answered 401" and "the downloads/incomplete folder ... cannot be read": the plugin page
+  used to pre-fill the slskd address and folders with systemd defaults, and the first Save wrote them over the Docker settings.
+  Now the address, API key and both folders start empty on the page, and empty means "use what this install was set up with"
+  (the `SLSKSOURCE_*` values, then the built-in default). The API key is no longer required on the page when the install has one.
+- Installs that already saved the old defaults heal themselves: a saved address or folder equal to the old pre-filled default
+  is ignored when the install sets a different value (one log line says so).
+- Health says where a failing value came from (plugin page or install) and what to do ("clear the field on the plugin page");
+  the original wording ("the downloads folder ... cannot be read", "slskd answered 401 ...") is kept. The "settings saved" log
+  line names both folders and whether the key came from the page or the install (never the key).
+- Installer: no stale "fill in .env" message; the Docker next steps say the settings page needs nothing and which values to use;
+  the login-timeout hint names a proxy or firewall; an existing slskd with `--hide socks5` now warns loudly and asks first.
+- Docs: root or sudo, git, the release binary (Debian's Go is too old), Proxmox tun lines for gluetun, manual-install step 2
+  (home folder and owner), outbound firewall ports as a troubleshooting row, "share something" for downloads that fail on
+  a new account, and the Docker update command with its compose files.
+
 ## 0.3.1 (2026-12-11)
 
 - Guided installer `scripts/install.sh` (one command, also as `bash <(curl ...)`): Docker or systemd; Ether on this machine,

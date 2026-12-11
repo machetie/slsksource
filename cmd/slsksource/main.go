@@ -138,17 +138,27 @@ func main() {
 		switch {
 		case err != nil:
 			ok = false
-			details = append(details, "slskd: "+err.Error())
+			msg := "slskd: " + err.Error()
+			if h := config.Hint(s, "slskdApiKey"); strings.Contains(err.Error(), "401") && h != "" {
+				msg += " (the API key is " + h + ")"
+			} else if h := config.Hint(s, "slskdUrl"); h != "" && strings.Contains(err.Error(), "not answering") {
+				msg += " (the address is " + h + ")"
+			}
+			details = append(details, msg)
 		case !in:
 			ok = false
 			details = append(details, "slskd is not logged in to Soulseek ("+state+")")
 		default:
 			details = append(details, "slskd is logged in to Soulseek")
 		}
-		for name, dir := range map[string]string{"downloads": s.DownloadsDir, "incomplete": s.IncompleteDir} {
-			if _, err := os.ReadDir(dir); err != nil {
+		for _, d := range []struct{ name, key, dir string }{{"downloads", "downloadsDir", s.DownloadsDir}, {"incomplete", "incompleteDir", s.IncompleteDir}} {
+			if _, err := os.ReadDir(d.dir); err != nil {
 				ok = false
-				details = append(details, fmt.Sprintf("the %s folder %s cannot be read", name, dir))
+				msg := fmt.Sprintf("the %s folder %s cannot be read", d.name, d.dir)
+				if h := config.Hint(s, d.key); h != "" {
+					msg += " (" + h + ")"
+				}
+				details = append(details, msg)
 			}
 		}
 		msg := "Ready"
@@ -182,7 +192,9 @@ func main() {
 				if err := store.Set(s, raw); err != nil {
 					return sdk.ConfigureResponse{}, err
 				}
-				log.Printf("slsksource: settings saved (slskd %s, lossless only: %t)", s.SlskdURL, s.LosslessOnly)
+				config.LogHealed(s)
+				log.Printf("slsksource: settings saved (slskd %s, downloads folder %s, incomplete folder %s, API key from %s, lossless only: %t)",
+					s.SlskdURL, s.DownloadsDir, s.IncompleteDir, keyOrigin(s), s.LosslessOnly)
 				return sdk.ConfigureResponse{Errors: map[string]string{}}, nil
 			},
 			// Ether asks a source for films and episodes too; this one has none.
@@ -387,4 +399,15 @@ func (s *statusRecorder) WriteHeader(code int) { s.status = code; s.ResponseWrit
 // holds: 410 gone, which Ether counts as a refusal and asks another source.
 func errForgotten(id string) error {
 	return sdk.NewRouteError(http.StatusGone, "gone", fmt.Sprintf("release %s is not known (forgotten)", id))
+}
+
+// keyOrigin says where the slskd API key came from, for the log (never the key).
+func keyOrigin(s config.Settings) string {
+	switch s.Sources["slskdApiKey"] {
+	case config.FromPage:
+		return "the plugin page"
+	case config.FromInstall:
+		return "the install"
+	}
+	return "nowhere"
 }
