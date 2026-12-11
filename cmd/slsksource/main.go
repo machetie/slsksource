@@ -180,6 +180,9 @@ func main() {
 		log.Printf("slsksource: WARNING: %v; until then play addresses use the Host of Ether's request", err)
 	}
 
+	log.Printf("slsksource: %s", playBaseNote(proc.Listen, proc.PublicURL, useTLS, ""))
+	watch := newPlayWatch()
+
 	plugin := sdk.New(sdk.Definition{
 		Manifest: man,
 		Strings:  sdk.StringsCatalog{"en": en},
@@ -269,12 +272,17 @@ func main() {
 				if err != nil {
 					return sdk.OpenStreamResponse{}, sdk.NewRouteError(http.StatusInternalServerError, "misconfigured", err.Error())
 				}
+				watch.handed(playBase)
 				return sdk.OpenStreamResponse{URL: fmt.Sprintf("%s/play/%s/%d", playBase, r.ID, idx)}, nil
 			},
 			Health: func(c *sdk.Context) (sdk.HealthResponse, error) {
 				ok, _, details := check(c)
-				if ok {
-					return sdk.HealthResponse{Status: "ok"}, nil
+				handed, _ := watch.state()
+				problems := playProblems(proc.Listen, proc.PublicURL, useTLS, proc.EtherURL, watch)
+				details = append(details, problems...)
+				details = append(details, playBaseNote(proc.Listen, proc.PublicURL, useTLS, handed))
+				if ok && len(problems) == 0 {
+					return sdk.HealthResponse{Status: "ok", Reason: strings.Join(details, "; ")}, nil
 				}
 				return sdk.HealthResponse{Status: "attention", Reason: strings.Join(details, "; ")}, nil
 			},
@@ -300,6 +308,7 @@ func main() {
 	mux.HandleFunc("GET /settings.schema.json", static("application/json", settingsSchemaJSON))
 	mux.HandleFunc("GET /assets/icon.svg", static("image/svg+xml", iconSVG))
 	servePlay := func(w http.ResponseWriter, r *http.Request) {
+		watch.opened()
 		rel, ok := releases.Get(r.PathValue("id"))
 		n, err := strconv.Atoi(r.PathValue("n"))
 		if !ok || err != nil || n < 0 || n >= len(rel.Files) {
