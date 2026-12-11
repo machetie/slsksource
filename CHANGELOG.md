@@ -4,6 +4,14 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## 0.3.3 (2026-12-11)
+
+- The log at start-up and Health now say where play links point and which local host to allow in Ether (Plugins > SlskSource >
+  Permissions), or that links follow the Host of Ether's request when no `SLSKSOURCE_PUBLIC_URL` is set.
+- Health reports "attention" when Ether was handed play links more than 60 s ago and has opened none (usually the play host is
+  not allowed in Ether's permissions, or Ether cannot reach it). It clears on the next `/play/` request.
+- README troubleshooting: plays that never reach `/play/`, and SlskSource inside gluetun's network (`http://gluetun:7010`).
+
 ## 0.3.2 (2026-12-11)
 
 - Fix for Docker installs showing "slskd answered 401" and "the downloads/incomplete folder ... cannot be read": the plugin page
