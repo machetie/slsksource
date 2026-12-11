@@ -526,7 +526,7 @@ docker_route() {
 	if [ "$DRY_RUN" = 1 ]; then
 		[ -f "$ROOT/.env" ] || say "[dry-run] run: scripts/make-env.sh   (creates .env with random keys; never overwrites)"
 	else
-		bash "$ROOT/scripts/make-env.sh" || die "scripts/make-env.sh failed."
+		SLSK_FROM_INSTALLER=1 bash "$ROOT/scripts/make-env.sh" || die "scripts/make-env.sh failed."
 	fi
 	local target="$ROOT/.env"
 	set_env "$target" SOULSEEK_USERNAME "$SOULSEEK_USER"
@@ -676,6 +676,13 @@ docker_notes() {
 	n=$((n + 1))
 	say "  $n. Use a Music plugin build that plays releases from source plugins (ether-plugin-music pull request 9, until it is released)."
 	say ""
+	local sk_url=http://slskd:5030
+	[ "$HIDE" = vpn ] && sk_url=http://gluetun:5030
+	say "The SlskSource settings page needs nothing from you: leave every field empty and it uses the values from this install"
+	say "(address $sk_url, API key SLSKD_API_KEY in .env, folders /downloads and /incomplete)."
+	say "If you do fill a field in, use exactly those values; a wrong one overrides this install and Health then says"
+	say "'cannot be read' or '401'. Clear the field to go back."
+	say ""
 	say "Containers are managed with plain: docker compose ps | logs | up -d | down   (COMPOSE_FILE is saved in .env)."
 	say "To remove: ./scripts/install.sh --uninstall"
 }
@@ -719,7 +726,14 @@ systemd_route() {
 		need key "--slskd-key (slskd's API key)"
 		ask dl "Folder where slskd puts finished downloads:" /var/lib/slskd/downloads
 		ask inc "Folder where slskd puts unfinished downloads:" /var/lib/slskd/incomplete
-		if [ "$HIDE" != none ]; then warn "your running slskd keeps its own proxy settings and gets no kill switch from this script. To add them by hand see the README, 'systemd with a SOCKS5 proxy and a kill switch'."; fi
+		if [ "$HIDE" != none ]; then
+			warn "*** NO PROXY AND NO KILL SWITCH: you asked to hide your address, but the slskd that is already running keeps its own settings and this script changes nothing in it. Until you set them by hand (README, 'systemd with a SOCKS5 proxy and a kill switch'), peers see your real address."
+			if [ "$NON_INTERACTIVE" != 1 ] && [ "$DRY_RUN" != 1 ]; then
+				local go=""
+				ask -a go "Continue without hiding your address? (yes/no)" no
+				case "$go" in y | Y | yes | YES) ;; *) die "stopped: set up the proxy in slskd first, or run again with --hide none to accept this." ;; esac
+			fi
+		fi
 	else
 		key=$(gen)
 		dl=/var/lib/slskd/downloads
@@ -876,7 +890,7 @@ systemd_route() {
 				say "slskd is logged in to Soulseek."
 			else
 				journalctl -u slskd -n 15 --no-pager >&2 || true
-				die "slskd did not log in within 60 s. Last state: ${SLSKD_STATE:-no answer}. Likely: wrong Soulseek password, or the name is taken by someone else. Fix /etc/slskd/slskd.yml and: systemctl restart slskd"
+				die "slskd did not log in within 60 s. Last state: ${SLSKD_STATE:-no answer}. Likely: wrong Soulseek password, or the name is taken by someone else; or, behind a proxy, a firewall that blocks this machine from the proxy's port (SOCKS 1080, OpenVPN 1194). Fix /etc/slskd/slskd.yml and: systemctl restart slskd"
 			fi
 		fi
 	fi

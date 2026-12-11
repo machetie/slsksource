@@ -57,7 +57,7 @@ The script and the Docker route write these for you. Set them in the env file (`
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SLSKSOURCE_SLSKD_URL` | `http://127.0.0.1:5030` | Address of slskd. |
+| `SLSKSOURCE_SLSKD_URL` | `http://127.0.0.1:5030` | Address of slskd. Docker: `http://slskd:5030` (with VPN `http://gluetun:5030`). |
 | `SLSKSOURCE_SLSKD_API_KEY` | none (required) | slskd API key. |
 | `SLSKSOURCE_DOWNLOADS_DIR` | `/var/lib/slskd/downloads` | slskd's finished downloads (full path). |
 | `SLSKSOURCE_INCOMPLETE_DIR` | `/var/lib/slskd/incomplete` | slskd's unfinished downloads (full path). |
@@ -74,7 +74,7 @@ The script and the Docker route write these for you. Set them in the env file (`
 
 `SLSKSOURCE_MODEL_SEEDS` only widens a test. Ignore it.
 
-Once settings were saved through Ether (`/ether/configure`), the saved `settings.json` in the state folder wins over these variables, which are read only when no valid file exists. To go back to the env file, delete `settings.json` and restart.
+The slskd address, API key and both folders can also be filled in on the plugin page in Ether. A field left empty there uses the variable above, then the default. A value typed on the page wins over the variable (and is kept in `settings.json` in the state folder), so on Docker leave those four fields empty. From 0.3.2 the page no longer pre-fills them; a saved value equal to the old pre-filled default (`http://127.0.0.1:5030`, `/var/lib/slskd/downloads`, `/var/lib/slskd/incomplete`) is ignored when the variable is set to something else, and Health and the log say where each value came from. Settings saved with other values stay. To go back to the env file, delete `settings.json` and restart.
 
 ### Docker `.env` keys
 

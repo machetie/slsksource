@@ -81,5 +81,9 @@ if [ "${#appended[@]}" -gt 0 ]; then
   for i in ${appended[@]+"${appended[@]}"}; do names="$names ${keys[$i]}"; done
   echo "Not in .env.example, so appended at the end:$names."
 fi
-echo "Still to fill in by hand: SOULSEEK_USERNAME and SOULSEEK_PASSWORD (your Soulseek account)."
-echo "Open $target in an editor; the secrets are in that file only."
+if [ -n "${SLSK_FROM_INSTALLER:-}" ]; then
+  echo "SOULSEEK_USERNAME and SOULSEEK_PASSWORD are set by the installer from your answers; the secrets are in $target only."
+else
+  echo "Still to fill in by hand: SOULSEEK_USERNAME and SOULSEEK_PASSWORD (your Soulseek account)."
+  echo "Open $target in an editor; the secrets are in that file only."
+fi
