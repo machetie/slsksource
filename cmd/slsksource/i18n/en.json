@@ -1,13 +1,13 @@
 {
   "summary": "Finds music on Soulseek through your own slskd when no other source has it.",
   "slskdUrl": "Address of slskd",
-  "slskdUrlHint": "Leave empty to use the value from your install (Docker: already set in .env). Otherwise the address of your slskd daemon.",
+  "slskdUrlHint": "Leave empty to use your install's address (Docker sets it); otherwise your slskd address, like http://slskd:5030",
   "slskdApiKey": "API key for slskd",
-  "slskdApiKeyHint": "Leave empty to use the key from your install (Docker: already set in .env as SLSKD_API_KEY). Otherwise an API key listed in the slskd configuration file.",
+  "slskdApiKeyHint": "Leave empty to use your install's key (Docker: SLSKD_API_KEY in its env file); otherwise a key from slskd's settings",
   "downloadsDir": "Finished downloads folder",
-  "downloadsDirHint": "Leave empty to use the value from your install (Docker: already set in .env). Otherwise the folder where slskd keeps finished downloads, which SlskSource must be able to read.",
+  "downloadsDirHint": "Leave empty to use your install's folder (Docker sets it); otherwise where slskd keeps finished downloads",
   "incompleteDir": "Unfinished downloads folder",
-  "incompleteDirHint": "Leave empty to use the value from your install (Docker: already set in .env).",
+  "incompleteDirHint": "Leave empty to use your install's folder (Docker sets it); otherwise where slskd keeps unfinished downloads",
   "losslessOnly": "Lossless releases only",
   "maxResults": "Most releases to answer a search with"
 }
