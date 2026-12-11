@@ -4,6 +4,16 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## 0.3.4 (2026-12-11)
+
+- Docker with gluetun: `docker-compose.vpn.yml` now starts slskd only when gluetun is healthy and restarts slskd when
+  `docker compose restart gluetun` or a full `docker compose up -d` restarts gluetun (`depends_on` with
+  `condition: service_healthy` and `restart: true`; tested on Docker Compose v5.8.1). Before, slskd kept a dead network and
+  searches failed until `docker compose restart slskd`. A restart Docker does by itself (a gluetun crash, `docker restart`) or
+  recreating only gluetun is not covered: README troubleshooting has the one command.
+- README: the "new account shares nothing, so peers refuse" claim is reworded. On a new account sharing nothing, 13 of 14 test
+  downloads worked, so sharing is only a possible help, not a known cause.
+
 ## 0.3.3 (2026-12-11)
 
 - The log at start-up and Health now say where play links point and which local host to allow in Ether (Plugins > SlskSource >

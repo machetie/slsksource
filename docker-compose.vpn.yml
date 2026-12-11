@@ -16,7 +16,9 @@ services:
   slskd:
     network_mode: "service:gluetun"
     depends_on:
-      - gluetun
+      gluetun:
+        condition: service_healthy # gluetun's own healthcheck: start slskd once the VPN is up
+        restart: true # "docker compose restart gluetun" or a full "up -d" restarts slskd too (Compose 2.17+); a restart Docker does by itself does not
     ports: !reset [] # ports are published on gluetun instead
 
   slsksource:
