@@ -255,3 +255,36 @@ func TestAWrongApiKeyIsNamedAsSuch(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestACompletedSearchWithNoResponsesYetIsGivenTimeToFinalize(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	f := &recorder{other: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/responses") {
+			mu.Lock()
+			reads++
+			n := reads
+			mu.Unlock()
+			if n < 3 {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"username":"u","files":[{"filename":"a\\b.flac","size":1}]}]`))
+			return
+		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"isComplete":true,"state":"Completed","responseCount":0}`))
+			return
+		}
+		w.WriteHeader(204)
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	out, err := New(srv.URL, "k").Search(context.Background(), "x", time.Second, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("got %d responses, want 1: a completed search whose responses are still being written must not read as empty", len(out))
+	}
+}
