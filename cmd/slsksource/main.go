@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -213,7 +214,7 @@ func main() {
 				}
 				if err != nil {
 					log.Printf("slsksource: search %q: %v", req.Query, err)
-					return sdk.SourceSearchResponse{}, err
+					return sdk.SourceSearchResponse{}, searchError(err)
 				}
 				out := sdk.SourceSearchResponse{Streams: make([]sdk.StreamItem, 0, len(list))}
 				for _, r := range list {
@@ -319,7 +320,7 @@ func main() {
 	}
 	mux.HandleFunc("GET /play/{id}/{n}", servePlay)
 	mux.HandleFunc("HEAD /play/{id}/{n}", servePlay)
-	mux.Handle("/", logRequests(guardEther(proc.Token, plugin)))
+	mux.Handle("/", logRequests(sayRetryAfter(guardEther(proc.Token, plugin), searcher.RetryAfter)))
 
 	if proc.Token == "" && !loopbackListen(proc.Listen) {
 		log.Printf("slsksource: WARNING: listening on %s without SLSKSOURCE_TOKEN: only loopback callers may save settings, but anyone who can reach the port can search and start downloads", proc.Listen)
@@ -403,6 +404,40 @@ type statusRecorder struct {
 }
 
 func (s *statusRecorder) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
+
+// searchError answers a search the budget has no room for with 429, so that
+// Ether waits for it. As a plain error (500) it counts as a failure, and after
+// a few of those Ether reports that SlskSource isn't answering.
+func searchError(err error) error {
+	if errors.Is(err, search.ErrTooManySearches) {
+		return sdk.NewRouteError(http.StatusTooManyRequests, "rate_limited", err.Error())
+	}
+	return err
+}
+
+// sayRetryAfter puts the time until the budget has room on a 429. Without it
+// Ether waits 15 minutes.
+func sayRetryAfter(next http.Handler, wait func() time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ether/search" {
+			w = &retryAfterWriter{ResponseWriter: w, wait: wait}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type retryAfterWriter struct {
+	http.ResponseWriter
+	wait func() time.Duration
+}
+
+func (w *retryAfterWriter) WriteHeader(code int) {
+	if code == http.StatusTooManyRequests {
+		seconds := int(math.Ceil(w.wait().Seconds()))
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, seconds)))
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
 
 // errForgotten answers a files or open call for a release the store no longer
 // holds: 410 gone, which Ether counts as a refusal and asks another source.

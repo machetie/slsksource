@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +112,31 @@ func (s *Searcher) take(want int) []time.Time {
 		s.started = append(s.started, now)
 	}
 	return slots
+}
+
+// RetryAfter is how long until the budget has room for a search again (0: now).
+func (s *Searcher) RetryAfter() time.Duration {
+	budget, window := s.Budget, s.Window
+	if budget <= 0 {
+		budget = DefaultBudget
+	}
+	if window <= 0 {
+		window = DefaultWindow
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var live []time.Time
+	for _, t := range s.started {
+		if now.Sub(t) < window {
+			live = append(live, t)
+		}
+	}
+	if len(live) < budget {
+		return 0
+	}
+	slices.SortFunc(live, time.Time.Compare)
+	return live[len(live)-budget].Add(window).Sub(now)
 }
 
 // refund gives back the slot of a search that never reached Soulseek (a slot
