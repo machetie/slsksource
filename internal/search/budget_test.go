@@ -262,3 +262,22 @@ func TestStaleEntriesArePrunedByAnyRequestAndByATimer(t *testing.T) {
 	}
 	t.Errorf("an idle searcher still holds %d entries", n)
 }
+
+func TestRetryAfterIsUntilASearchFitsAgain(t *testing.T) {
+	s := &Searcher{Budget: 2, Window: 220 * time.Second}
+	clock := time.Unix(1_800_000_000, 0)
+	s.Now = func() time.Time { return clock }
+	s.take(1)
+	if got := s.RetryAfter(); got != 0 {
+		t.Fatalf("room left, yet %s", got)
+	}
+	clock = clock.Add(20 * time.Second)
+	s.take(1)
+	if got := s.RetryAfter(); got != 200*time.Second {
+		t.Fatalf("spent: %s, want 200s", got)
+	}
+	clock = clock.Add(200 * time.Second)
+	if got := s.RetryAfter(); got != 0 || len(s.take(1)) != 1 {
+		t.Fatalf("after the wait a search must fit, got %s", got)
+	}
+}

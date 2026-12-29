@@ -4,6 +4,11 @@ Built from the git log of branch `feat/parallel-alternates`. Dates are commit da
 Only two deployed builds are known from outside this repository: 4b48fbc and c254b79.
 Everything in between is grouped by day.
 
+## 0.3.6 (2026-12-29)
+
+- Search: with the search budget spent, SlskSource now answers 429 with `Retry-After` (until a search fits again) in place
+  of 500. Ether counted each 500 as a failure and after a few reported "SlskSource isn't answering" and paused it.
+
 ## 0.3.5 (2026-12-14)
 
 - Play: when the only copy of a file sits in the peer's queue, SlskSource now waits for it until the play's time budget
