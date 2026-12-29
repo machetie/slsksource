@@ -224,7 +224,30 @@ func (c *Client) Search(ctx context.Context, text string, quiet time.Duration, r
 			return nil, err
 		}
 		if st.IsComplete || strings.Contains(st.State, "Completed") {
-			return c.responses(id)
+			out, err := c.responses(id)
+			if err != nil || len(out) > 0 {
+				return out, err
+			}
+			// slskd calls a search complete a moment before its responses can
+			// be read, and a failed finalize can leave a completed search with
+			// none yet. Give it a moment to finish before believing an empty
+			// result: a search that had answers must not read as zero.
+			for i := 0; i < 10; i++ {
+				select {
+				case <-ctx.Done():
+					return c.stopAndCollect(id)
+				case <-time.After(200 * time.Millisecond):
+				}
+				var again searchState
+				if err := c.do(ctx, http.MethodGet, "/searches/"+id, nil, &again); err != nil {
+					break
+				}
+				out, err = c.responses(id)
+				if err != nil || len(out) > 0 {
+					return out, err
+				}
+			}
+			return out, err
 		}
 	}
 }
